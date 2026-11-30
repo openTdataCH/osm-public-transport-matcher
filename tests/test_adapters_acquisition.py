@@ -211,3 +211,17 @@ def test_expired_atlas_validity_invalidates_even_when_validator_is_unchanged(tmp
     result = refresh(tmp_path)
     assert result['cache_decisions']['atlas'] == 'atlas_validity_expired'
     assert result['cache_decisions']['gtfs'] == 'hit'
+
+
+def test_swiss_overpass_url_prefers_explicit_then_env_then_swiss_default(monkeypatch):
+    monkeypatch.delenv('OVERPASS_API_URL', raising=False)
+    assert acquisition._swiss_overpass_url() == (
+        'https://overpass.osm.ch/api/interpreter,https://overpass-api.de/api/interpreter'
+    )
+    monkeypatch.setenv('OVERPASS_API_URL', '  https://custom.example/api/interpreter  ')
+    assert acquisition._swiss_overpass_url() == 'https://custom.example/api/interpreter'
+    assert acquisition._swiss_overpass_url('https://explicit.example/api/interpreter') == (
+        'https://explicit.example/api/interpreter'
+    )
+    monkeypatch.setenv('OVERPASS_API_URL', '   ')
+    assert acquisition._swiss_overpass_url() == acquisition.SWISS_OVERPASS_URL

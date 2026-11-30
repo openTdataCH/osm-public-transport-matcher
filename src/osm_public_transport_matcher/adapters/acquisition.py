@@ -18,6 +18,15 @@ from osm_public_transport_matcher.acquisition.overpass import osm_base_time, que
 from .geo_utils import SWISS_BOUNDARY_URL, download_boundary
 from .source_freshness import probe_remote_source, source_snapshot_is_unchanged
 
+SWISS_OVERPASS_URL = "https://overpass.osm.ch/api/interpreter,https://overpass-api.de/api/interpreter"
+
+
+def _swiss_overpass_url(overpass_url: str | None = None) -> str:
+    """Overpass endpoints for Swiss acquisition: explicit argument, OVERPASS_API_URL, else Swiss with .de fallback."""
+    configured = (overpass_url if overpass_url is not None else os.getenv("OVERPASS_API_URL", "")).strip()
+    return configured or SWISS_OVERPASS_URL
+
+
 _CACHE_FILES = (
     'raw/stops_ATLAS.csv',
     'processed/source_routes.csv',
@@ -228,7 +237,7 @@ def refresh_swiss(
         with progress_stage('osm.download', timing_name='acquisition.osm'):
             # query_overpass validates the XML before it is written and promoted.
             osm_data_at = osm_base_time(query_overpass(output_path=str(staging / 'osm_data.xml'),
-                                                       overpass_url=overpass_url))
+                                                       overpass_url=_swiss_overpass_url(overpass_url)))
             os.replace(staging / 'osm_data.xml', raw / 'osm_data.xml')
         # Route products are derived once by run_matching from this exact XML.
     now = datetime.now(timezone.utc).isoformat()

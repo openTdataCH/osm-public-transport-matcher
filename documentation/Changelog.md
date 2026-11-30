@@ -4,6 +4,11 @@ Here you can find notable changes to the standalone `osm-public-transport-matche
 
 ---
 
+## Version 0.2.0
+
+- **Swiss Overpass default** — `refresh_swiss()` tries `https://overpass.osm.ch/api/interpreter` first and falls back to `https://overpass-api.de/api/interpreter` when `OVERPASS_API_URL` is not set; generic `acquisition/overpass.py` calls keep `https://overpass-api.de/api/interpreter` as their default. See [E1.3](1.3%20OSM%20input%20and%20acquisition.md#the-download).
+- **Validate `osm_base` timestamps** — `osm_base_time()` returns `None` when an Overpass server reports a non-timestamp `osm_base` (such as a replication sequence number), so consumers fall back to `last_overpass_query_at` instead of showing a raw number.
+
 ## Version 0.1.1
 
 - **`GTFS_MEMORY_LIMIT` defaults to `1536MB`** — `768MB` ran out of memory on the Swiss feed. See [E5.2](5.2%20Pipeline%20performance.md#settings-and-logs).

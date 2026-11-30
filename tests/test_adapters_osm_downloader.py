@@ -199,6 +199,10 @@ def test_osm_base_time_reads_the_snapshot_header():
     header = ('<?xml version="1.0" encoding="UTF-8"?>\n<osm version="0.6">\n<note>ODbL</note>\n'
               '<meta osm_base="2026-10-31T19:03:06Z" areas="2026-10-31T14:54:51Z"/>\n</osm>')
     assert osm_base_time(header) == "2026-10-31T19:03:06Z"
+    assert osm_base_time('<osm><meta osm_base="2026-10-31T19:03:06.5+00:00"/></osm>') == "2026-10-31T19:03:06.5+00:00"
+    assert osm_base_time('<osm><meta osm_base="118826" areas="118811"/></osm>') is None
+    assert osm_base_time('<osm><meta osm_base="20260101"/></osm>') is None
+    assert osm_base_time('<osm><meta osm_base="2026-99-99T99:99:99Z"/></osm>') is None
     assert osm_base_time("<osm/>") is None
 
 

@@ -1,6 +1,7 @@
 """Overpass acquisition for public-transport stops and their route relations."""
 from __future__ import annotations
 
+from datetime import datetime
 import io
 import os
 from pathlib import Path
@@ -118,10 +119,22 @@ def check_osm_snapshot(xml_text: str) -> None:
         raise OverpassError("the answer is not an OSM document", retryable=True)
 
 
+_ISO_TIMESTAMP_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})")
+
+
 def osm_base_time(xml_text: str) -> str | None:
-    """Return Overpass's ``osm_base``: the time of the newest OSM edit the server had."""
+    """Return Overpass's ``osm_base`` ISO 8601 timestamp, or ``None`` if absent or non-timestamp."""
     match = re.search(r'<meta\b[^>]*\bosm_base="([^"]+)"', xml_text[:4096])
-    return match.group(1) if match else None
+    if not match:
+        return None
+    value = match.group(1).strip()
+    if not _ISO_TIMESTAMP_RE.fullmatch(value):
+        return None
+    try:
+        datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return value
 
 
 def _fetch_snapshot(client: Any, url: str, body: bytes, headers: dict[str, str]) -> str:
