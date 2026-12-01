@@ -126,12 +126,16 @@ Changes to public imports or dataset/core direction still need review.
 ## Tests, coverage, and artifacts
 
 The property cases in [test_quality_properties.py](../tests/test_quality_properties.py)
-exercise namespaced and typed identity round trips, conservation of matched and
-unmatched entity sets, maximum-cardinality distance allocation against an
-exhaustive oracle, and rejection of invalid wire coordinates. Explicit boundary
-cases accept latitude ±90 and longitude ±180 and reject the immediately adjacent
-out-of-range floating-point values. Property generation is deterministic and
-bounded for these tests; it is not a proof over every possible input.
+check that every bundle section, with any Unicode identifier, reads back
+unchanged; that matching, under the generic and the Swiss profile, classifies
+every entity once, reports the real distance of each link and links one-to-one
+apart from source duplicate groups, OSM pairs and the station-reference
+shortcuts; that the distance allocator finds as many pairs as an exhaustive
+search, at the same smallest total distance; and that invalid wire coordinates
+are rejected. Explicit boundary cases accept latitude ±90 and longitude ±180 and
+reject the immediately adjacent out-of-range floating-point values. Property
+generation is deterministic and bounded for these tests; it is not a proof over
+every possible input.
 
 [Result tests](../tests/test_results.py) also cover corrupt bundles, incomplete
 outputs, atomic publication failure, and concurrent writers. The

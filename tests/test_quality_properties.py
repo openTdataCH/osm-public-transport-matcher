@@ -1,4 +1,5 @@
-"""Generated cases check identity conservation, serialization, and allocation."""
+"""Generated cases check serialization, one-to-one matching, distance allocation and the coordinate domain."""
+from collections import defaultdict
 import gzip
 import itertools
 import json
@@ -6,43 +7,106 @@ import math
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from hypothesis import given, settings, strategies as st
+from hypothesis import event, example, given, settings, strategies as st
 import pytest
 
-from osm_public_transport_matcher import SourceStop, OsmNode, match, write_bundle
+from osm_public_transport_matcher import MatchingProfile, OsmNode, Reference, SourceStop, match, write_bundle
 from osm_public_transport_matcher.core.predicates.distance_matching import bipartite_match_max_cardinality
+from osm_public_transport_matcher.core.state import SourceState
 from osm_public_transport_matcher.core.utils.common import haversine_distance
+from osm_public_transport_matcher.profiles import SWITZERLAND
 from osm_public_transport_matcher.results import InvalidResult, validate_bundle, validate_output
-from osm_public_transport_matcher.results.bundle import _json_value, _sections
+from osm_public_transport_matcher.results.bundle import SECTIONS, _json_value, _sections
 from osm_public_transport_matcher.results.validation import validate_records
 
-IDENTIFIER = st.text(alphabet="abcdefghijklmnopqrstuvwxyz0123456789", min_size=1, max_size=20)
+NAMESPACE = st.text(min_size=1, max_size=20).filter(lambda text: ":" not in text)
+SOURCE_ID = st.text(min_size=1, max_size=20)
 
 
-@settings(max_examples=35, deadline=None, derandomize=True)
-@given(namespace=IDENTIFIER, source_id=IDENTIFIER, osm_id=st.integers(1, 10**12),
-       kind=st.sampled_from(["node", "way", "relation"]),
+def _wire_records(result):
+    return {section: [_json_value(row) for row in rows] for section, rows in _sections(result).items()}
+
+
+def _read_rows(bundle, section):
+    with gzip.open(bundle / f"{section}.jsonl.gz", "rt", encoding="utf-8") as handle:
+        return [json.loads(line) for line in handle]
+
+
+@settings(max_examples=50, deadline=None, derandomize=True)
+@given(namespace=NAMESPACE, source_ids=st.lists(SOURCE_ID, min_size=1, max_size=3, unique=True),
+       first_osm_id=st.integers(1, 10**12), kind=st.sampled_from(["node", "way", "relation"]),
        lat=st.floats(min_value=-80, max_value=80, allow_nan=False, allow_infinity=False),
        lon=st.floats(min_value=-170, max_value=170, allow_nan=False, allow_infinity=False))
-def test_bundle_roundtrip_preserves_namespaced_and_typed_identity(namespace, source_id, osm_id, kind, lat, lon):
-    result = match([SourceStop(namespace, source_id, lat, lon, name="Shared stop")],
-                   [OsmNode(str(osm_id), lat, lon, name="Shared stop", element_type=kind)])
+def test_bundle_roundtrip_preserves_every_section_and_identity(namespace, source_ids, first_osm_id, kind, lat, lon):
+    # Each stop shares its spot and name with one OSM element, about 110 m from the next pair.
+    stops = [SourceStop(namespace, source_id, lat + i / 1000, lon, name=f"Stop {i}")
+             for i, source_id in enumerate(source_ids)]
+    nodes = [OsmNode(str(first_osm_id + i), lat + i / 1000, lon, name=f"Stop {i}", element_type=kind)
+             for i in range(len(source_ids))]
+    result = match(stops, nodes)
     with TemporaryDirectory() as temporary:
         bundle = write_bundle(result, Path(temporary) / "result")
         manifest = validate_bundle(bundle)
-        assert manifest["files"]["matches"]["rows"] == 1
-        with gzip.open(bundle / "matches.jsonl.gz", "rt", encoding="utf-8") as handle:
-            row = json.loads(handle.readline())
-        assert row["source_key"] == f"{namespace}:{source_id}"
-        assert row["osm_key"] == f"osm:{kind}:{osm_id}"
+        written = {section: _read_rows(bundle, section) for section in SECTIONS}
+    # Built after writing: write_bundle adds the quality metrics to the result's extensions.
+    expected = {section: json.loads(json.dumps(rows)) for section, rows in _wire_records(result).items()}
+    assert written == expected
+    assert manifest["files"]["matches"]["rows"] == len(source_ids)
+    assert {(row["source_key"], row["osm_key"]) for row in written["matches"]} == {
+        (f"{namespace}:{source_id}", f"osm:{kind}:{first_osm_id + i}") for i, source_id in enumerate(source_ids)}
 
 
-@settings(max_examples=45, deadline=None, derandomize=True)
-@given(source_count=st.integers(1, 8), osm_count=st.integers(0, 8))
-def test_matching_conserves_complete_input_identity_sets(source_count, osm_count):
-    sources = [SourceStop("property", str(i), 47 + i / 100, 8, name=f"Stop {i}") for i in range(source_count)]
-    nodes = [OsmNode(str(i), 47 + i / 100, 8, name=f"Stop {i}") for i in range(osm_count)]
-    result = match(sources, nodes)
+NEARBY = st.integers(-3, 3)  # steps of 1/10000 degree: at most about 40 m apart, inside max_distance
+NAMES = st.sampled_from(["", "Alpha", "Beta"])
+STATION_REFS = st.sampled_from(["", "8503000", "8503001"])
+PLATFORM_CODES = st.sampled_from(["", "A", "B"])
+ROLES = st.sampled_from([None, "platform", "stop_position"])
+
+
+def _source_stop(draw, source_id, lat, lon, station_ref):
+    references = (Reference("uic", station_ref, scope="station"),) if station_ref else ()
+    return SourceStop("atlas", source_id, lat, lon, name=draw(NAMES), station_ref=station_ref,
+                      platform_code=draw(PLATFORM_CODES), references=references)
+
+
+@st.composite
+def competing_stops(draw):
+    """Stops and OSM elements close enough to compete, sharing names, station refs and platform codes."""
+    def position():
+        north = draw(st.sampled_from([0, 0, 0, 100]))  # one point in four lies about 1 km away
+        return 47.37 + (north + draw(NEARBY)) / 10000, 8.54 + draw(NEARBY) / 10000
+
+    sources = [_source_stop(draw, f"s{i}", *position(), draw(STATION_REFS)) for i in range(draw(st.integers(1, 6)))]
+    nodes = [OsmNode(str(j), *position(), name=draw(NAMES) or None, uic_ref=draw(STATION_REFS) or None,
+                     local_ref=draw(PLATFORM_CODES) or None, public_transport=draw(ROLES))
+             for j in range(1, draw(st.integers(0, 6)) + 1)]
+    # Random inputs almost never build an OSM pair or a two-sided stop, so sometimes add a
+    # station laid out as one: a platform and its stop_position 7.5 m apart with the station's
+    # one stop, or a stop_position between two platforms 11 m away with its two stops.
+    layout = draw(st.sampled_from(["none", "pair", "two_sided_stop"]))
+    if layout != "none":
+        lat, lon = position()
+        members = ([("platform", 0, 0), ("stop_position", 0, 1)] if layout == "pair"
+                   else [("platform", -1, 0), ("stop_position", 0, 0), ("platform", 1, 0)])
+        nodes += [OsmNode(str(100 + k), lat + north / 10000, lon + east / 10000, uic_ref="8503009", public_transport=role)
+                  for k, (role, north, east) in enumerate(members)]
+        sources += [_source_stop(draw, f"t{k}", lat + draw(st.integers(-1, 1)) / 10000,
+                                 lon + draw(st.integers(-1, 1)) / 10000, "8503009")
+                    for k in range(1 if layout == "pair" else 2)]
+    duplicates = {}
+    if len(sources) >= 2 and draw(st.booleans()):
+        members = sorted(draw(st.sets(st.sampled_from([stop.key for stop in sources]), min_size=2, max_size=3)))
+        duplicates = {members[0]: members}
+    return sources, nodes, duplicates
+
+
+@pytest.mark.parametrize("profile", [MatchingProfile(), SWITZERLAND], ids=["generic", "switzerland"])
+@settings(max_examples=250, deadline=None, derandomize=True)
+@given(scenario=competing_stops())
+def test_matching_classifies_every_entity_once_and_links_one_to_one(profile, scenario):
+    sources, nodes, duplicates = scenario
+    result = match(SourceState(sources, duplicate_key_map=duplicates), nodes, profile)
+    validate_output(result)
     matched_source = {pair.source_node.key for pair in result.matched}
     matched_osm = {pair.osm_node.key for pair in result.matched}
     unmatched_source = {stop.key for stop in result.unmatched_source}
@@ -51,51 +115,92 @@ def test_matching_conserves_complete_input_identity_sets(source_count, osm_count
     assert matched_osm.isdisjoint(unmatched_osm)
     assert matched_source | unmatched_source == {stop.key for stop in sources}
     assert matched_osm | unmatched_osm == {node.key for node in nodes}
-    assert all(math.isfinite(pair.distance_m) and pair.distance_m >= 0 for pair in result.matched)
-    validate_output(result)
+
+    for pair in result.matched:
+        event(f"rule: {pair.match_type}")
+        source, osm = pair.source_node, pair.osm_node
+        assert pair.distance_m == pytest.approx(haversine_distance(source.lat, source.lon, osm.lat, osm.lon), abs=0.01)
+    for unit in result.osm_stop_units:
+        event(f"OSM stop unit: {unit.stop_kind}")
+
+    # Count a source duplicate group as one stop and an OSM pair as one element. Each
+    # link is then one-to-one, except at stations where the reference shortcut links
+    # the only element to every stop (one_osm) or the only stop to every element (one_source).
+    def stop_of(key):
+        return min(result.duplicate_key_map.get(key, [key]))
+    element_of = {member.node_id: unit.representative_node_id if unit.stop_kind == "pair" else member.node_id
+                  for unit in result.osm_stop_units for member in unit.members}
+    stops_by_element, elements_by_stop = defaultdict(set), defaultdict(set)
+    shared_elements, shared_stops = set(), set()
+    for pair in result.matched:
+        stop, element = stop_of(pair.source_node.key), element_of[pair.osm_node.node_id]
+        stops_by_element[element].add(stop)
+        elements_by_stop[stop].add(element)
+        if pair.match_type.endswith("_reference_one_osm"):
+            shared_elements.add(element)
+        if pair.match_type.endswith("_reference_one_source"):
+            shared_stops.add(stop)
+    for element, stops in stops_by_element.items():
+        assert element in shared_elements or len(stops) == 1, f"OSM element {element} linked to stops {sorted(stops)}"
+    for stop, elements in elements_by_stop.items():
+        assert stop in shared_stops or len(elements) == 1, f"Stop {stop} linked to OSM elements {sorted(elements)}"
 
 
-@settings(max_examples=45, deadline=None, derandomize=True)
-@given(source_offsets=st.lists(st.integers(-5, 5), min_size=1, max_size=4),
-       osm_offsets=st.lists(st.integers(-5, 5), min_size=1, max_size=4),
-       cap=st.integers(1, 90))
-def test_distance_allocator_reaches_feasible_maximum_without_reusing_entities(source_offsets, osm_offsets, cap):
-    sources = [SourceStop("p", str(i), 47 + offset / 10000, 8) for i, offset in enumerate(source_offsets)]
-    nodes = [OsmNode(str(i), 47 + offset / 10000, 8) for i, offset in enumerate(osm_offsets)]
+GRID_POINT = st.tuples(st.integers(-5, 5), st.integers(-5, 5))  # steps of about 11 m north and 7.5 m east
+
+
+# Distance 0 is exact in both distance formulas, so this pins "a pair exactly at the cap is inside it".
+@example(source_points=[(0, 0)], osm_points=[(0, 0)], cap=0)
+@settings(max_examples=1000, deadline=None, derandomize=True)
+@given(source_points=st.lists(GRID_POINT, max_size=4), osm_points=st.lists(GRID_POINT, max_size=4),
+       cap=st.integers(0, 90))
+def test_distance_allocator_pairs_as_many_as_possible_at_the_smallest_total_distance(source_points, osm_points, cap):
+    sources = [SourceStop("p", str(i), 47 + north / 10000, 8 + east / 10000) for i, (north, east) in enumerate(source_points)]
+    nodes = [OsmNode(str(i), 47 + north / 10000, 8 + east / 10000) for i, (north, east) in enumerate(osm_points)]
     pairs = bipartite_match_max_cardinality(sources, nodes, cap)
+    distance = [[haversine_distance(source.lat, source.lon, node.lat, node.lon) for node in nodes] for source in sources]
     assert len({source for source, _, _ in pairs}) == len(pairs)
     assert len({osm for _, osm, _ in pairs}) == len(pairs)
-    assert all(0 <= distance <= cap for _, _, distance in pairs)
-    edges = {(i, j) for i, source in enumerate(sources) for j, node in enumerate(nodes)
-             if haversine_distance(source.lat, source.lon, node.lat, node.lon) <= cap}
-    optimum = 0
-    # Exhaustive oracle is intentionally independent of the optimizer.
+    for source, osm, reported in pairs:
+        assert reported <= cap
+        assert reported == pytest.approx(distance[source][osm], abs=1e-6)
+    # Exhaustive oracle, intentionally independent of the optimizer: the most pairs
+    # within the cap, then the smallest total distance among those pairings.
+    best_count, best_total = 0, 0.0
     for size in range(1, min(len(sources), len(nodes)) + 1):
         for left in itertools.combinations(range(len(sources)), size):
-            if any(all(pair in edges for pair in zip(left, right))
-                   for right in itertools.permutations(range(len(nodes)), size)):
-                optimum = size
-    assert len(pairs) == optimum
+            for right in itertools.permutations(range(len(nodes)), size):
+                if all(distance[i][j] <= cap for i, j in zip(left, right)):
+                    total = sum(distance[i][j] for i, j in zip(left, right))
+                    if size > best_count or total < best_total:
+                        best_count, best_total = size, total
+    assert len(pairs) == best_count
+    assert sum(reported for _, _, reported in pairs) == pytest.approx(best_total, abs=1e-6)
 
 
+@pytest.mark.parametrize("section", ["source_stops", "osm_nodes"])
+@pytest.mark.parametrize("coordinate,limit", [("lat", 90.0), ("lon", 180.0)])
 @settings(max_examples=30, deadline=None, derandomize=True)
-@given(invalid_lat=st.one_of(st.sampled_from([True, False, None, "47", float("nan"), float("inf")]),
-                           st.floats(min_value=90.0001, max_value=1e10),
-                           st.floats(min_value=-1e10, max_value=-90.0001)))
-def test_wire_schema_rejects_non_numeric_nonfinite_and_out_of_range_positions(invalid_lat):
-    result = match([SourceStop("p", "one", 47, 8)], [])
-    records = {section: [_json_value(row) for row in rows] for section, rows in _sections(result).items()}
-    records["source_stops"][0]["lat"] = invalid_lat
+@given(data=st.data())
+def test_wire_schema_rejects_non_numeric_nonfinite_and_out_of_range_positions(section, coordinate, limit, data):
+    beyond = math.nextafter(limit, math.inf)
+    invalid = data.draw(st.one_of(
+        st.sampled_from([True, False, None, "47", math.nan, math.inf, -math.inf, beyond, -beyond]),
+        st.floats(min_value=beyond, max_value=1e10),
+        st.floats(min_value=-1e10, max_value=-beyond),
+    ), label="invalid coordinate")
+    records = _wire_records(match([SourceStop("p", "one", 47, 8)], [OsmNode("1", 47, 8)]))
+    records[section][0][coordinate] = invalid
     with pytest.raises(InvalidResult, match="coordinates"):
         validate_records(records)
 
 
+@pytest.mark.parametrize("section", ["source_stops", "osm_nodes"])
 @pytest.mark.parametrize("coordinate,endpoint", [("lat", -90.0), ("lat", 90.0), ("lon", -180.0), ("lon", 180.0)])
-def test_wire_coordinate_domain_includes_endpoints_but_not_adjacent_values(coordinate, endpoint):
-    result = match([SourceStop("p", "one", 0, 0)], [])
-    records = {section: [_json_value(row) for row in rows] for section, rows in _sections(result).items()}
-    records["source_stops"][0][coordinate] = endpoint
+def test_wire_coordinate_domain_includes_endpoints_but_not_adjacent_values(section, coordinate, endpoint):
+    records = _wire_records(match([SourceStop("p", "one", 0, 0)], [OsmNode("1", 0, 0)]))
+    records[section][0][coordinate] = endpoint
     validate_records(records)
-    records["source_stops"][0][coordinate] = math.nextafter(endpoint, math.copysign(math.inf, endpoint))
+    records[section][0][coordinate] = math.nextafter(endpoint, math.copysign(math.inf, endpoint))
     with pytest.raises(InvalidResult, match="coordinates"):
         validate_records(records)
