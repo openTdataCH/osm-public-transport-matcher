@@ -142,7 +142,7 @@ A dataset profile (`MatchingProfile`) holds the matching policy of one dataset o
 
 ## Contributing
 
-Start with [CONTRIBUTING.md](CONTRIBUTING.md). Core changes use tiny offline cases in `tests/`; UI development uses the separate review application. No national download is needed to improve a predicate. The [Swiss example](examples/swiss/expected.json) records the expected decisions for a small fixture; an adapter test compares its matches, groups, problems and route outcomes.
+Start with [CONTRIBUTING.md](CONTRIBUTING.md). Core changes use tiny offline cases in `tests/`; UI development uses the separate review application. No national download is needed to improve a predicate. The [Swiss example](examples/swiss/expected.json) records the expected decisions for a small fixture; an adapter test compares its matches, groups, problems and route outcomes. Its `gtfs/` feed carries the same route as `processed/`, so a run with `--gtfs examples/swiss/gtfs` reaches the same decisions and also exports the GTFS stop identities.
 
 ## Swiss processing performance
 

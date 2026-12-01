@@ -1,0 +1,2 @@
+stop_id,stop_name,stop_lat,stop_lon,platform_code
+8500012:0:1,Source route name,47.02,8.0,

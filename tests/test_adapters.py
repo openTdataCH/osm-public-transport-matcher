@@ -214,11 +214,17 @@ def test_boundary_download_keeps_the_last_copy_unless_the_new_one_reads_as_a_bou
     assert not path.with_name('switzerland.geojson.part').exists()
 
 
-def test_swiss_example_matches_expected_decisions():
+@pytest.mark.parametrize('with_gtfs', [False, True], ids=['processed', 'gtfs_feed'])
+def test_swiss_example_matches_expected_decisions(with_gtfs):
+    """The example's GTFS feed carries the processed route again, so both runs reach the same decisions."""
     import json
     example = Path(__file__).resolve().parents[1] / 'examples/swiss'
     expected = json.loads((example / 'expected.json').read_text())
-    output = run_matching(example / 'stops_ATLAS.csv', example / 'osm.xml', example / 'processed')
+    output = run_matching(example / 'stops_ATLAS.csv', example / 'osm.xml', example / 'processed',
+                          example / 'gtfs' if with_gtfs else None)
+    if with_gtfs:
+        assert output.metadata['capabilities'] == ['stops', 'problems', 'routes', 'gtfs_identity']
+        assert [row['stop_id'] for row in output.extensions['gtfs_stops']] == ['8500012:0:1']
     pairs = [(m.source_node.source_id, m.osm_node.node_id, m.match_type, round(m.distance_m, 5)) for m in output.matched]
     assert sorted(pairs) == sorted(tuple(row) for row in expected['pairs'])
     assert sorted(node.source_id for node in output.unmatched_source) == expected['unmatched_source']
