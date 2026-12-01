@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 
 import pytest
 
@@ -17,7 +18,7 @@ from osm_public_transport_matcher.core.predicates.reference_matching import Refe
 from osm_public_transport_matcher.core.predicates.name_matching import NamePredicate
 from osm_public_transport_matcher.core.predicates.two_sided_stop_matching import TwoSidedStopPredicate
 from osm_public_transport_matcher.core.predicates.gtfs_route_matching import GtfsRoutePredicate
-from osm_public_transport_matcher.api import _predicates
+from osm_public_transport_matcher.api import _predicates, match
 from osm_public_transport_matcher.profiles import SWITZERLAND
 DEFAULT_PIPELINE = _predicates(SWITZERLAND)
 from osm_public_transport_matcher.core.problem_detection.context import ProblemContext
@@ -689,6 +690,25 @@ class TestOsmGroupingPolicy:
             for entry in ctx.osm._group_siblings.values()
         )
 
+    def test_equal_count_pairing_breaks_an_exact_distance_tie_by_node_id_in_any_input_order(self):
+        # sp1 is exactly as far from p1 as from p2, and p2's nearest stop position
+        # is sp2. Listing p2 before p1 used to pair sp1 with p2, which is not
+        # reciprocal, so the equal-count pairs were lost.
+        nodes = [
+            OsmNode('sp1', 47.0, 0.0, uic_ref='u_tie', public_transport='stop_position'),
+            OsmNode('p1', 47.0, 0.0001, uic_ref='u_tie', public_transport='platform'),
+            OsmNode('p2', 47.0, -0.0001, uic_ref='u_tie', public_transport='platform'),
+            OsmNode('sp2', 47.0, -0.00015, uic_ref='u_tie', public_transport='stop_position'),
+        ]
+        assert haversine_distance(47.0, 0.0, 47.0, 0.0001) == haversine_distance(47.0, 0.0, 47.0, -0.0001)
+        stops = [_source_row('s1', 'u_tie', '', '', 47.0, 0.0001), _source_row('s2', 'u_tie', '', '', 47.0, -0.0001)]
+
+        for order in itertools.permutations(nodes):
+            pairs = {(unit.group_kind, frozenset(member.node_id for member in unit.members))
+                     for unit in match(stops, list(order), SWITZERLAND).osm_stop_units if unit.stop_kind == 'pair'}
+            assert pairs == {('ptv2_pair_uic_ref_equal_count', frozenset({'p1', 'sp1'})),
+                             ('ptv2_pair_uic_ref_equal_count', frozenset({'p2', 'sp2'}))}
+
     def test_uic_grouping_accepts_incomplete_relaxed_pairs(self):
         ctx = _build_ctx(
             [_source_row('s1', 'u1', '1', 'Stop', 47.0, 8.0)],
@@ -849,6 +869,22 @@ class TestTwoSidedStopMatching:
         assert matched_osm_ids == {'side_1', 'side_2'}
         assert ctx.osm.is_used('middle') is False
         assert 'middle' in {n.node_id for n in ctx.osm.get_unmatched_nodes()}
+
+    def test_two_sided_stop_tie_gives_the_smaller_key_the_smaller_side_in_any_input_order(self):
+        # Both ATLAS platforms share one coordinate, so both assignments are
+        # equally long. The order of the input used to choose the sides.
+        nodes = [
+            OsmNode('side_1', 47.40005, 8.4, uic_ref='u_trio', public_transport='platform'),
+            OsmNode('middle', 47.4, 8.4, uic_ref='u_trio', public_transport='stop_position'),
+            OsmNode('side_2', 47.39995, 8.4, uic_ref='u_trio', public_transport='platform'),
+        ]
+        stops = [_source_row('a1', 'u_trio', '', '', 47.4, 8.40005), _source_row('a2', 'u_trio', '', '', 47.4, 8.40005)]
+
+        for source_order in itertools.permutations(stops):
+            for node_order in itertools.permutations(nodes):
+                output = match(list(source_order), list(node_order), SWITZERLAND)
+                assert {(record.source_node.source_id, record.osm_node.node_id) for record in output.matched
+                        if record.match_type == 'uic_two_sided_stop'} == {('a1', 'side_1'), ('a2', 'side_2')}
 
     def test_non_local_two_sided_stop_is_not_registered_and_can_fall_back_to_pair_grouping(self):
         ctx = _build_ctx(

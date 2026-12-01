@@ -4,7 +4,8 @@ Two-sided stop matching.
 A PTv2 two-sided stop is one ``public_transport=stop_position`` with an element on
 each side, all three carrying the same station reference. For each one, match the
 two sides to the two unmatched source stops with that reference, choosing the
-assignment with the smaller total distance. The middle stop_position stays
+assignment with the smaller total distance. On a tie, the stop with the smaller
+key takes the side with the smaller node id. The middle stop_position stays
 unmatched and counts as matched once both sides are.
 
 The rule runs before reference matching: that rule sees the grouped stop as one
@@ -61,7 +62,11 @@ class TwoSidedStopPredicate(BasePredicate):
             if not uic:
                 continue
 
-            candidates = [entry for entry in source_by_uic.get(uic, []) if entry.key not in ctx.source.matched_ids]
+            # Sorted by key, so that when both assignments are equally long (both
+            # stops at one coordinate) the input order does not choose the sides:
+            # the stop with the smaller key takes the side with the smaller node id.
+            candidates = sorted((entry for entry in source_by_uic.get(uic, []) if entry.key not in ctx.source.matched_ids),
+                                key=lambda entry: entry.key)
             if len(candidates) != 2:
                 continue
 

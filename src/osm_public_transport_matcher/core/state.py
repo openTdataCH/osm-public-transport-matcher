@@ -684,7 +684,11 @@ class OsmState:
 
         Returns list of (platform_entry, stop_position_entry) tuples.
         Applies a ratio test: skips pairing when d2/d1 < ratio_factor.
+        Of two exactly equally close candidates, the one with the smaller node
+        id counts as nearest, so the pairs never depend on the input order.
         """
+        platforms = sorted(platforms, key=lambda entry: str(entry['node_id']))
+        stop_positions = sorted(stop_positions, key=lambda entry: str(entry['node_id']))
         # For each stop_position find nearest + second-nearest platform
         sp_to_nearest: dict[str, tuple[dict, float]] = {}
         sp_to_second_d: dict[str, float | None] = {}
