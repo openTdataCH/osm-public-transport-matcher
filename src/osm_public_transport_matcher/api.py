@@ -68,6 +68,35 @@ def _predicates(profile):
     return predicates
 
 
+def _node_identifier_groups(source, osm, profile):
+    """Map each OSM node_id with explicit stop identifiers to the stop keys it names.
+
+    Two nodes whose non-empty stop-key sets are disjoint explicitly name
+    different source stops — Stage 1 links each named stop by its own value
+    rather than propagating across them — so Stage 0 must not pair them.
+    """
+    if not profile.identifier_rules:
+        return {}
+    source_stops = source.get_all_rows_as_dict().values()
+    indexes = [IdentifierIndex(rule, source_stops) for rule in profile.identifier_rules]
+    groups = {}
+    for node in osm.get_all_nodes():
+        if node.is_station:
+            continue
+        keys = set()
+        for index in indexes:
+            reading = index.read(node, profile.long_distance)
+            if reading is None:
+                continue
+            for stop, _, _ in (*reading.stops, *reading.far):
+                keys.add(stop.key)
+            for value in reading.unknown:
+                keys.add(f'{index.rule.namespace}:{value}')
+        if keys:
+            groups[node.node_id] = frozenset(keys)
+    return groups
+
+
 def _build_groups(source, osm, profile):
     if not profile.osm_grouping:
         return
@@ -100,7 +129,13 @@ def _build_groups(source, osm, profile):
                 haversine_distance(node.lat, node.lon, osm_node['lat'], osm_node['lon'])
                 for osm_node in candidates
             ))
-    osm.build_groups(dict(counts), names, dict(distances), policy=profile.grouping)
+    osm.build_groups(
+        dict(counts),
+        names,
+        dict(distances),
+        policy=profile.grouping,
+        node_identifier_groups=_node_identifier_groups(source, osm, profile),
+    )
 
 
 def _stop_units(osm):

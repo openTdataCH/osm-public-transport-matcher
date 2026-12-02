@@ -205,3 +205,85 @@ def test_parser_and_query_keep_ways_that_carry_a_stop_identifier(tmp_path):
     </osm>""", encoding='utf-8')
     nodes = {node.node_id: node.identifier_only for node in read_osm(path).get_all_nodes()}
     assert nodes == {'1': False, 'way_2': False, 'way_3': True}
+
+
+def test_stage0_does_not_pair_nodes_with_disjoint_sloids():
+    # Suberg-Grossaffoltern pattern: platform tagged 0:02 sits 4.6 m from stop_position 0:01
+    # and 14.1 m from stop_position 0:02 (> 12 m pair_distance).
+    s1 = atlas('ch:1:sloid:88320:0:01', 47.0588804, 7.3386478, uic='8588320')
+    s2 = atlas('ch:1:sloid:88320:0:02', 47.0590424, 7.3387528, uic='8588320')
+    elements = [
+        osm('plat', 47.0582351, 7.3389398, public_transport='platform', uic_ref='8588320', ref__sloid=s2.source_id),
+        osm('sp1', 47.0582225, 7.3388821, public_transport='stop_position', uic_ref='8588320', ref__sloid=s1.source_id),
+        osm('sp2', 47.0583459, 7.3388485, public_transport='stop_position', uic_ref='8588320', ref__sloid=s2.source_id),
+    ]
+    output = match([s1, s2], elements, SWITZERLAND)
+    assert all(unit.stop_kind == 'single' for unit in output.osm_stop_units)
+    assert links(output) == {
+        (s1.source_id, 'sp1', 'sloid_identifier'),
+        (s2.source_id, 'sp2', 'sloid_identifier'),
+        (s2.source_id, 'plat', 'sloid_identifier'),
+    }
+
+
+def test_stage0_skips_disjoint_sloid_and_pairs_with_matching_partner_within_range():
+    s1 = atlas('ch:1:sloid:12:0:1', 47.0, 8.0, uic='8500012')
+    s2 = atlas('ch:1:sloid:12:0:2', 47.0001, 8.0, uic='8500012')
+    elements = [
+        osm('plat2', 47.0, 8.0, public_transport='platform', uic_ref='8500012', ref__sloid=s2.source_id),
+        osm('sp1_closer', 47.0, 8.00004, public_transport='stop_position', uic_ref='8500012', ref__sloid=s1.source_id),
+        osm('sp2_match', 47.00008, 8.0, public_transport='stop_position', uic_ref='8500012', ref__sloid=s2.source_id),
+    ]
+    output = match([s1, s2], elements, SWITZERLAND)
+    pairs = {tuple(sorted(m.node_id for m in u.members)) for u in output.osm_stop_units if u.stop_kind == 'pair'}
+    assert pairs == {('plat2', 'sp2_match')}
+
+
+def test_stage0_tram_stop_pair_blocks_disjoint_sloids_but_keeps_shared_sloids():
+    tram_stop = atlas('ch:1:sloid:13:0:1', 47.0, 8.0, uic='8500013')
+    bus_stop = atlas('ch:1:sloid:13:0:2', 47.0, 8.00004, uic='8500013')
+    disjoint_out = match(
+        [tram_stop, bus_stop],
+        [
+            osm('t1', 47.0, 8.0, railway='tram_stop', public_transport='stop_position',
+                uic_ref='8500013', ref__sloid=tram_stop.source_id),
+            osm('b1', 47.0, 8.00004, public_transport='stop_position',
+                uic_ref='8500013', ref__sloid=bus_stop.source_id),
+        ],
+        SWITZERLAND,
+    )
+    assert all(unit.stop_kind == 'single' for unit in disjoint_out.osm_stop_units)
+
+    shared_stop = atlas('ch:1:sloid:14:0:1', 47.0, 8.0, uic='8500014')
+    shared_out = match(
+        [shared_stop],
+        [
+            osm('t2', 47.0, 8.0, railway='tram_stop', public_transport='stop_position',
+                uic_ref='8500014', ref__sloid=shared_stop.source_id),
+            osm('b2', 47.0, 8.00004, public_transport='stop_position',
+                uic_ref='8500014', ref__sloid=shared_stop.source_id),
+        ],
+        SWITZERLAND,
+    )
+    pairs = {tuple(sorted(m.node_id for m in u.members)) for u in shared_out.osm_stop_units if u.stop_kind == 'pair'}
+    assert pairs == {('b2', 't2')}
+
+
+def test_stage0_does_not_pair_distinct_sloids_even_when_sharing_platform_code():
+    # Bern, Brunnadernstrasse pattern: tram and bus stop_positions carry distinct SLOIDs
+    # that share platform_code 'A' in ATLAS; Stage 1 links each to its own named SLOID,
+    # so Stage 0 must keep them as separate single units.
+    first = atlas('ch:1:sloid:15:0:1', 47.0, 8.0, code='A', uic='8500015')
+    second = atlas('ch:1:sloid:15:0:2', 47.0, 8.00001, code='A', uic='8500015')
+    elements = [
+        osm('t1', 47.0, 8.0, railway='tram_stop', public_transport='stop_position',
+            uic_ref='8500015', ref__sloid=first.source_id),
+        osm('b1', 47.0, 8.00004, public_transport='stop_position',
+            uic_ref='8500015', ref__sloid=second.source_id),
+    ]
+    output = match(atlas_state([first, second]), elements, SWITZERLAND)
+    assert all(unit.stop_kind == 'single' for unit in output.osm_stop_units)
+    assert links(output) == {
+        (first.source_id, 't1', 'sloid_identifier'),
+        (second.source_id, 'b1', 'sloid_identifier'),
+    }

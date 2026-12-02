@@ -164,6 +164,8 @@ class OsmState:
         self._two_sided_middle_by_rep: dict[str, str] = {}
         # representative node_id → side node ids for two-sided stops (rep included)
         self._two_sided_sides_by_rep: dict[str, tuple[str, str]] = {}
+        # node_id → canonical stop-group keys named by the node's explicit stop identifiers
+        self._node_identifier_groups: dict[str, frozenset[str]] = {}
 
         # Spatial indices
         self._cached_tree = None
@@ -172,7 +174,8 @@ class OsmState:
     def build_groups(self, source_uic_counts: dict[str, int],
                      source_name_to_station_ref: dict[str, str] = None,
                      source_uic_nearest_osm_distances: dict[str, list[float]] = None,
-                     policy: GroupingPolicy | None = None) -> None:
+                     policy: GroupingPolicy | None = None,
+                     node_identifier_groups: dict[str, frozenset[str]] | None = None) -> None:
         """Pre-group OSM pairs and two-sided stops before any predicate runs.
 
         Two-sided stop path (ptv2_two_sided_stop): UIC-scoped fixed-cardinality grouping with exactly
@@ -196,6 +199,11 @@ class OsmState:
         Same ratio test and count-match condition (anchored via UIC or uic_name).
         """
         self.grouping_policy = policy or GroupingPolicy()
+        self._node_identifier_groups = {
+            str(node_id): frozenset(keys)
+            for node_id, keys in (node_identifier_groups or {}).items()
+            if keys
+        }
         source_name_to_station_ref = source_name_to_station_ref or {}
         source_uic_nearest_osm_distances = source_uic_nearest_osm_distances or {}
 
@@ -325,6 +333,7 @@ class OsmState:
                 self.grouping_policy.pair_distance,
                 self.grouping_policy.strict_ratio,
                 require_uic_non_divergence=True,
+                node_identifier_groups=self._node_identifier_groups,
             )
             relaxed_pairs = self._find_reciprocal_pairs(
                 platforms,
@@ -332,6 +341,7 @@ class OsmState:
                 self.grouping_policy.pair_distance,
                 self.grouping_policy.relaxed_ratio,
                 require_uic_non_divergence=True,
+                node_identifier_groups=self._node_identifier_groups,
             )
 
             strict_pairs_by_uic = self._bucket_pairs_by_anchor(strict_pairs, source_name_to_station_ref)
@@ -442,6 +452,7 @@ class OsmState:
             self.grouping_policy.perfect_count_distance,
             0.0,
             require_uic_non_divergence=require_uic_non_divergence,
+            node_identifier_groups=self._node_identifier_groups,
         )
         if len(pairs) != source_count:
             return []
@@ -615,6 +626,7 @@ class OsmState:
             self.grouping_policy.pair_distance,
             self.grouping_policy.strict_ratio,
             require_uic_non_divergence=require_uic_non_divergence,
+            node_identifier_groups=self._node_identifier_groups,
         )
         if strict_pairs:
             strict_grouped_ids = {node['node_id'] for pair in strict_pairs for node in pair}
@@ -632,6 +644,7 @@ class OsmState:
             self.grouping_policy.pair_distance,
             self.grouping_policy.relaxed_ratio,
             require_uic_non_divergence=require_uic_non_divergence,
+            node_identifier_groups=self._node_identifier_groups,
         )
         if not relaxed_pairs:
             return []
@@ -675,15 +688,30 @@ class OsmState:
         return True
 
     @staticmethod
+    def _identifiers_conflict(
+        left_id: str,
+        right_id: str,
+        node_identifier_groups: dict[str, frozenset[str]] | None,
+    ) -> bool:
+        """Return True when both nodes carry disjoint non-empty stop identifier groups."""
+        if not node_identifier_groups:
+            return False
+        left_groups = node_identifier_groups.get(str(left_id))
+        right_groups = node_identifier_groups.get(str(right_id))
+        return bool(left_groups and right_groups and left_groups.isdisjoint(right_groups))
+
+    @staticmethod
     def _find_reciprocal_pairs(
         platforms: list[dict], stop_positions: list[dict],
         max_distance: float, ratio_factor: float,
         require_uic_non_divergence: bool = False,
+        node_identifier_groups: dict[str, frozenset[str]] | None = None,
     ) -> list[tuple[dict, dict]]:
         """Find reciprocal nearest-neighbour platform ↔ stop_position pairs.
 
         Returns list of (platform_entry, stop_position_entry) tuples.
         Applies a ratio test: skips pairing when d2/d1 < ratio_factor.
+        Skips candidate pairs whose explicit stop identifiers are disjoint.
         Of two exactly equally close candidates, the one with the smaller node
         id counts as nearest, so the pairs never depend on the input order.
         """
@@ -703,6 +731,8 @@ class OsmState:
                     plat_uic = _station_reference(plat)
                     if sp_uic and plat_uic and sp_uic != plat_uic:
                         continue
+                if OsmState._identifiers_conflict(sp['node_id'], plat['node_id'], node_identifier_groups):
+                    continue
                 d = haversine_distance(sp['lat'], sp['lon'], plat['lat'], plat['lon'])
                 if d is None:
                     continue
@@ -730,6 +760,8 @@ class OsmState:
                     plat_uic = _station_reference(plat)
                     if sp_uic and plat_uic and sp_uic != plat_uic:
                         continue
+                if OsmState._identifiers_conflict(plat['node_id'], sp['node_id'], node_identifier_groups):
+                    continue
                 d = haversine_distance(plat['lat'], plat['lon'], sp['lat'], sp['lon'])
                 if d is None:
                     continue
