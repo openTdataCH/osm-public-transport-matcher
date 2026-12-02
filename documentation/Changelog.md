@@ -6,9 +6,12 @@ Here you can find notable changes to the standalone `osm-public-transport-matche
 
 ## Version 0.3.0
 
-- **Permutation-invariant stop matching** — Matching results no longer depend on input record order across pre-grouping, reference, name and distance rules: exact ties break deterministically by ID, ambiguous station names are skipped in pre-grouping, `ReferencePredicate` uses symmetric propagation and bipartite `local_ref` assignment, and name and distance rules commit only uncontested choices with deterministically sorted group inputs. See [E2](2.%20Matching%20process.md), [E2.1](2.1%20Reference%20matching.md), [E2.2](2.2%20Name%20matching.md) and [E2.4](2.4%20Distance%20matching.md).
+- **Permutation-invariant stop matching** — Matching no longer depends on input order across pre-grouping, reference, name and distance rules, with deterministic tie-breaking and uncontested-choice commits. See [E2](2.%20Matching%20process.md), [E2.1](2.1%20Reference%20matching.md), [E2.2](2.2%20Name%20matching.md) and [E2.4](2.4%20Distance%20matching.md).
+- **Safer Stage 0 OSM pairing** — Stage 0 pre-grouping no longer pairs OSM elements with disjoint stop identifiers.
+- **ATLAS duplicate grouping by operator** — ATLAS source duplicate detection now includes the operator in its grouping key. See [E1.1](1.1%20Swiss%20ATLAS%20stops.md).
 - **Property-based matching tests** — Strengthened Hypothesis property tests on stop matching and the distance allocator, including permutation invariance. See [E6](6.%20Engine%20tests.md).
-- **Swiss example GTFS feed** — Added a minimal GTFS feed to `examples/swiss/gtfs/` for route-matching examples and integration tests.
+- **Swiss example GTFS feed** — Added a minimal GTFS feed in `examples/swiss/gtfs/` for route-matching examples and integration tests.
+- **Module catalog in `modules.json`** — Migrated `quality/modules.yml` to `quality/modules.json` and removed retired catalog fields.
 
 ## Version 0.2.0
 
