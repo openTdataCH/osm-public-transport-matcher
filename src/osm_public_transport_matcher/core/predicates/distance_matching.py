@@ -189,33 +189,41 @@ class LocalRefDistancePredicate(BasePredicate):
 
         coords = [(e.lat, e.lon) for e in unmatched]
         batch_candidates = ctx.osm.batch_query_radius(coords, ctx.max_distance)
+        proposals: dict[str, list[tuple]] = defaultdict(list)
 
         for i, entry in enumerate(unmatched):
             desig = (entry.platform_code or '').strip()
             if not desig:
                 continue
 
-            best_node = None
-            best_dist = float('inf')
-
             # Will automatically omit used / station OSMs
             candidates = _filter_current_candidates(ctx, batch_candidates[i])
-            for node, d in candidates:
-                lr = (node.local_ref or '').strip()
-                if lr.lower() != desig.lower():
-                    continue
-                if d < best_dist:
-                    best_node = node
-                    best_dist = d
+            matching = [
+                (node, d) for node, d in candidates
+                if (node.local_ref or '').strip().lower() == desig.lower()
+            ]
+            if not matching:
+                continue
 
-            if best_node:
-                ctx.commit(
-                    source_node=entry,
-                    osm_node=best_node,
-                    match_type='local_ref_distance',
-                    distance_m=best_dist,
-                    notes="Exact local_ref match within max_distance",
-                )
+            best_dist = min(d for _, d in matching)
+            best_nodes = [(node, d) for node, d in matching if d == best_dist]
+            if len(best_nodes) != 1:
+                continue
+
+            best_node, best_dist = best_nodes[0]
+            proposals[best_node.node_id].append((entry, best_node, best_dist))
+
+        for osm_id in sorted(proposals):
+            if len(proposals[osm_id]) != 1:
+                continue
+            entry, best_node, best_dist = proposals[osm_id][0]
+            ctx.commit(
+                source_node=entry,
+                osm_node=best_node,
+                match_type='local_ref_distance',
+                distance_m=best_dist,
+                notes="Exact local_ref match within max_distance",
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -242,13 +250,14 @@ class NearestDistancePredicate(BasePredicate):
 
         coords = [(e.lat, e.lon) for e in unmatched]
         batch_candidates = ctx.osm.batch_query_radius(coords, ctx.max_distance)
+        proposals: dict[str, list[tuple]] = defaultdict(list)
 
         for i, entry in enumerate(unmatched):
             # Collect all candidates within max_distance (already filters out used IDs & stations natively via KDTree)
             candidates = _filter_current_candidates(ctx, batch_candidates[i])
             if not candidates:
                 continue
-                
+
             # Filter out candidates whose local_ref contradicts source platform_code
             desig = (entry.platform_code or '').strip().lower()
             if desig:
@@ -259,7 +268,7 @@ class NearestDistancePredicate(BasePredicate):
                 if not candidates:
                     continue
 
-            candidates.sort(key=lambda x: x[1])
+            candidates.sort(key=lambda x: (x[1], x[0].node_id))
 
             # Case A: only candidate
             if self.mode == 'single' and len(candidates) == 1:
@@ -269,14 +278,7 @@ class NearestDistancePredicate(BasePredicate):
                 if self.pass_label == 'second':
                     match_type = 'distance_only_candidate_second_pass'
                     notes = 'Only candidate within max_distance (second pass)'
-
-                ctx.commit(
-                    source_node=entry,
-                    osm_node=node,
-                    match_type=match_type,
-                    distance_m=d,
-                    notes=notes,
-                )
+                proposals[node.node_id].append((entry, node, match_type, d, notes))
 
             # Case B: ratio test
             elif self.mode == 'ratio' and len(candidates) > 1:
@@ -284,10 +286,17 @@ class NearestDistancePredicate(BasePredicate):
                 d2 = candidates[1][1]
                 if d2 >= ctx.profile.ratio_min_second_distance and (d1 == 0 or d2 / d1 >= ctx.profile.ratio_factor):
                     node = candidates[0][0]
-                    ctx.commit(
-                        source_node=entry,
-                        osm_node=node,
-                        match_type='distance_ratio',
-                        distance_m=d1,
-                        notes=f"Ratio test: d1={d1:.1f}m, d2={d2:.1f}m, ratio={(d2 / d1 if d1 else float('inf')):.1f}",
-                    )
+                    notes = f"Ratio test: d1={d1:.1f}m, d2={d2:.1f}m, ratio={(d2 / d1 if d1 else float('inf')):.1f}"
+                    proposals[node.node_id].append((entry, node, 'distance_ratio', d1, notes))
+
+        for osm_id in sorted(proposals):
+            if len(proposals[osm_id]) != 1:
+                continue
+            entry, node, match_type, d, notes = proposals[osm_id][0]
+            ctx.commit(
+                source_node=entry,
+                osm_node=node,
+                match_type=match_type,
+                distance_m=d,
+                notes=notes,
+            )

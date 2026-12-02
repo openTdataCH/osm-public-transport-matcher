@@ -10,6 +10,7 @@ from osm_public_transport_matcher.core.models import SourceStop, Reference, Matc
 from osm_public_transport_matcher.core.pipeline import MatchingContext, run_pipeline
 from osm_public_transport_matcher.core.predicates import BasePredicate
 from osm_public_transport_matcher.core.predicates.distance_matching import (
+    LocalRefDistancePredicate,
     NearestDistancePredicate,
     bipartite_match_max_cardinality,
     GroupDistancePredicate,
@@ -19,7 +20,7 @@ from osm_public_transport_matcher.core.predicates.name_matching import NamePredi
 from osm_public_transport_matcher.core.predicates.two_sided_stop_matching import TwoSidedStopPredicate
 from osm_public_transport_matcher.core.predicates.gtfs_route_matching import GtfsRoutePredicate
 from osm_public_transport_matcher.api import _predicates, match
-from osm_public_transport_matcher.profiles import SWITZERLAND
+from osm_public_transport_matcher.profiles import MatchingProfile, SWITZERLAND
 DEFAULT_PIPELINE = _predicates(SWITZERLAND)
 from osm_public_transport_matcher.core.problem_detection.context import ProblemContext
 from osm_public_transport_matcher.core.problem_detection.stop_predicates import contradicts_route_matching_problem
@@ -960,3 +961,120 @@ class TestTwoSidedStopMatching:
         assert ctx.osm._group_representative == {'middle': 'side_near'}
         assert ctx.osm._group_siblings['side_near'][0] == 'ptv2_pair_uic_ref'
         assert {entity.node_id for entity in ctx.osm.get_all_unmatched_grouped('uic_ref')['u_trio']} == {'side_near', 'side_far'}
+
+
+class TestUncontestedRuleChoices:
+    """Name, local_ref distance, and nearest-distance rules commit only uncontested choices."""
+
+    def test_name_rule_refuses_contested_element_in_any_input_order(self):
+        stops = [
+            _source_row('s1', '8500001', 'A', 'Shared Stop', 47.0, 8.0),
+            _source_row('s2', '8500001', 'B', 'Shared Stop', 47.0001, 8.0),
+            _source_row('s_solo', '8500002', '', 'Unique Stop', 47.01, 8.0),
+        ]
+        nodes = [
+            OsmNode('osm_shared', 47.00002, 8.0, name='Shared Stop'),
+            OsmNode('osm_unique', 47.01, 8.0, name='Unique Stop'),
+        ]
+        profile = MatchingProfile(predicate_names=('name',))
+
+        for source_order in itertools.permutations(stops):
+            output = match(list(source_order), nodes, profile)
+            assert {(r.source_node.source_id, r.osm_node.node_id, r.match_type) for r in output.matched} == {
+                ('s_solo', 'osm_unique', 'name_one_osm'),
+            }
+
+    def test_name_local_ref_refuses_ambiguous_osm_candidates_but_keeps_single_aliased_node(self):
+        # Two distinct OSM nodes share the same name and local_ref -> refused in any order.
+        stop = _source_row('s1', '8500001', 'A', 'Ambiguous Stop', 47.0, 8.0)
+        ambiguous_nodes = [
+            OsmNode('osm_1', 47.0, 8.0, name='Ambiguous Stop', local_ref='A'),
+            OsmNode('osm_2', 47.0001, 8.0, name='Ambiguous Stop', local_ref='A'),
+        ]
+        profile = MatchingProfile(predicate_names=('name',))
+        for node_order in itertools.permutations(ambiguous_nodes):
+            output = match([stop], list(node_order), profile)
+            assert output.matched == []
+
+        # One OSM node indexed twice under Swiss preserve_name_alias_multiplicity (name == uic_name)
+        # is still a single distinct element and matches via name_local_ref.
+        aliased_node = OsmNode(
+            'osm_alias', 47.0, 8.0, name='Alias Stop', local_ref='A',
+            tags={'name': 'Alias Stop', 'uic_name': 'Alias Stop', 'local_ref': 'A'},
+        )
+        swiss_name_only = MatchingProfile(
+            predicate_names=('name',),
+            preserve_name_alias_multiplicity=True,
+        )
+        output = match([_source_row('s1', '8500001', 'A', 'Alias Stop', 47.0, 8.0)], [aliased_node], swiss_name_only)
+        assert [(r.source_node.source_id, r.osm_node.node_id, r.match_type) for r in output.matched] == [
+            ('s1', 'osm_alias', 'name_local_ref'),
+        ]
+
+    def test_local_ref_distance_refuses_contested_or_equidistant_elements_in_any_order(self):
+        # far (30 m) and near (7.6 m) both want osm_x with local_ref='A'; solo stop is uncontested.
+        stops = [
+            _source_row('far', '8500001', 'A', 'Stop A', 47.00027, 8.0),
+            _source_row('near', '8500002', 'A', 'Stop B', 47.00007, 8.0),
+            _source_row('solo', '8500003', 'B', 'Stop C', 47.01, 8.0),
+        ]
+        nodes = [
+            OsmNode('osm_x', 47.0, 8.0, local_ref='A'),
+            OsmNode('osm_solo', 47.01005, 8.0, local_ref='B'),
+        ]
+        profile = MatchingProfile(predicate_names=('local_ref_distance',))
+
+        for source_order in itertools.permutations(stops):
+            output = match(list(source_order), nodes, profile)
+            assert {(r.source_node.source_id, r.osm_node.node_id, r.match_type) for r in output.matched} == {
+                ('solo', 'osm_solo', 'local_ref_distance'),
+            }
+
+        # Equidistant OSM elements with identical local_ref -> refused in any node order.
+        tie_stop = _source_row('tie', '8500004', 'A', 'Tie Stop', 47.0, 8.0)
+        offset = 2 ** -13  # exact binary float (~9.3 m east/west at 47°N)
+        tie_nodes = [
+            OsmNode('osm_east', 47.0, 8.0 + offset, local_ref='A'),
+            OsmNode('osm_west', 47.0, 8.0 - offset, local_ref='A'),
+        ]
+        for node_order in itertools.permutations(tie_nodes):
+            ctx = _build_ctx([tie_stop], [
+                _osm_entry(n.node_id, n.lat, n.lon, local_ref=n.local_ref) for n in node_order
+            ])
+            LocalRefDistancePredicate().run(ctx)
+            assert ctx.all_matches == []
+
+    def test_distance_only_candidate_refuses_contested_element_in_any_order(self):
+        # far (30 m) and near (7.6 m) both see osm_x as their sole candidate within 50 m.
+        stops = [
+            _source_row('far', '8500001', '', 'Far Stop', 47.00027, 8.0),
+            _source_row('near', '8500002', '', 'Near Stop', 47.00007, 8.0),
+            _source_row('solo', '8500003', '', 'Solo Stop', 47.01, 8.0),
+        ]
+        nodes = [
+            OsmNode('osm_x', 47.0, 8.0),
+            OsmNode('osm_solo', 47.01005, 8.0),
+        ]
+        profile = MatchingProfile(predicate_names=('distance_only_candidate',))
+
+        for source_order in itertools.permutations(stops):
+            output = match(list(source_order), nodes, profile)
+            assert {(r.source_node.source_id, r.osm_node.node_id, r.match_type) for r in output.matched} == {
+                ('solo', 'osm_solo', 'distance_only_candidate'),
+            }
+
+    def test_distance_ratio_refuses_contested_element_in_any_order(self):
+        # Both stops pass the ratio test for osm_x (d1 ~ 2 m vs d2 ~ 30 m >= 10 m, ratio > 4).
+        stops = [
+            _source_row('s1', '8500001', '', 'Stop 1', 47.00001, 8.0),
+            _source_row('s2', '8500002', '', 'Stop 2', 46.99998, 8.0),
+        ]
+        nodes = [
+            OsmNode('osm_x', 47.0, 8.0),
+            OsmNode('osm_far', 47.00030, 8.0),
+        ]
+        profile = MatchingProfile(predicate_names=('distance_ratio',))
+
+        for source_order in itertools.permutations(stops):
+            output = match(list(source_order), nodes, profile)
+            assert output.matched == []
