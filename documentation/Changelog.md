@@ -4,6 +4,12 @@ Here you can find notable changes to the standalone `osm-public-transport-matche
 
 ---
 
+## Version 0.3.0
+
+- **Permutation-invariant stop matching** — Matching results no longer depend on input record order across pre-grouping, reference, name and distance rules: exact ties break deterministically by ID, ambiguous station names are skipped in pre-grouping, `ReferencePredicate` uses symmetric propagation and bipartite `local_ref` assignment, and name and distance rules commit only uncontested choices with deterministically sorted group inputs. See [E2](2.%20Matching%20process.md), [E2.1](2.1%20Reference%20matching.md), [E2.2](2.2%20Name%20matching.md) and [E2.4](2.4%20Distance%20matching.md).
+- **Property-based matching tests** — Strengthened Hypothesis property tests on stop matching and the distance allocator, including permutation invariance. See [E6](6.%20Engine%20tests.md).
+- **Swiss example GTFS feed** — Added a minimal GTFS feed to `examples/swiss/gtfs/` for route-matching examples and integration tests.
+
 ## Version 0.2.0
 
 - **Swiss Overpass default** — `refresh_swiss()` tries `https://overpass.osm.ch/api/interpreter` first and falls back to `https://overpass-api.de/api/interpreter` when `OVERPASS_API_URL` is not set; generic `acquisition/overpass.py` calls keep `https://overpass-api.de/api/interpreter` as their default. See [E1.3](1.3%20OSM%20input%20and%20acquisition.md#the-download).
