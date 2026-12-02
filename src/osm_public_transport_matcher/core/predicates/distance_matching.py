@@ -41,14 +41,20 @@ def bipartite_match_max_cardinality(
     Objective order:
     1) maximize number of valid Source->OSM matches (distance <= max_distance)
     2) minimize total matched distance among those maximum-cardinality solutions
+
+    Rows and columns are ordered by source key and OSM node id before solving,
+    so exact total-distance ties settle the same way in any input order.
     """
     n = len(source_entries)
     m = len(osm_nodes)
     if n == 0 or m == 0:
         return []
 
-    a_coords = np.array([(a.lat, a.lon) for a in source_entries], dtype=float)
-    o_coords = np.array([(o.lat, o.lon) for o in osm_nodes], dtype=float)
+    source_order = sorted(range(n), key=lambda i: source_entries[i].key)
+    osm_order = sorted(range(m), key=lambda j: str(osm_nodes[j].node_id))
+
+    a_coords = np.array([(source_entries[i].lat, source_entries[i].lon) for i in source_order], dtype=float)
+    o_coords = np.array([(osm_nodes[j].lat, osm_nodes[j].lon) for j in osm_order], dtype=float)
 
     lat1 = np.radians(a_coords[:, 0])[:, np.newaxis]
     lon1 = np.radians(a_coords[:, 1])[:, np.newaxis]
@@ -81,7 +87,7 @@ def bipartite_match_max_cardinality(
     results: list[tuple[int, int, float]] = []
     for ai, oi in zip(row_ind, col_ind):
         if oi < m and valid[ai, oi]:
-            results.append((int(ai), int(oi), float(dist_matrix[ai, oi])))
+            results.append((source_order[int(ai)], osm_order[int(oi)], float(dist_matrix[ai, oi])))
 
     return results
 
@@ -138,7 +144,8 @@ class GroupDistancePredicate(BasePredicate):
                     group_key = (rec.namespace, str(val)) if osm_key == 'uic_ref' else str(val)
                     grouped_source[group_key].append(rec)
 
-            for group_key, source_entries in grouped_source.items():
+            for group_key in sorted(grouped_source):
+                source_entries = grouped_source[group_key]
                 group_val_str = group_key[1] if osm_key == 'uic_ref' else group_key
                 valid_source_entries = [e for e in source_entries if e.key not in matched_here]
                 if not valid_source_entries:

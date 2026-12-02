@@ -174,6 +174,38 @@ class TestBipartiteMatch:
         pairs = bipartite_match_max_cardinality(atlas, osm, max_distance=100)
         assert len(pairs) == 2
 
+    def test_group_distance_tie_returns_the_same_assignment_in_any_input_order(self):
+        # Both stops share one coordinate, so (s1->n1, s2->n2) and (s1->n2, s2->n1)
+        # have the exact same total distance. Input order used to decide the winner.
+        stops = [
+            _source_row('s1', '8500001', '', 'Tie Stop', 47.0, 8.0),
+            _source_row('s2', '8500001', '', 'Tie Stop', 47.0, 8.0),
+        ]
+        nodes = [
+            OsmNode('n1', 47.0001, 8.0, name='Tie Stop', uic_ref='8500001', public_transport='platform'),
+            OsmNode('n2', 46.9998, 8.0, name='Tie Stop', uic_ref='8500001', public_transport='platform'),
+        ]
+
+        expected_bipartite = {
+            (stops[ai].key, nodes[oi].node_id)
+            for ai, oi, _ in bipartite_match_max_cardinality(stops, nodes, max_distance=50.0)
+        }
+        assert len(expected_bipartite) == 2
+
+        for source_order in itertools.permutations(stops):
+            for node_order in itertools.permutations(nodes):
+                src_list, node_list = list(source_order), list(node_order)
+                bipartite = {
+                    (src_list[ai].key, node_list[oi].node_id)
+                    for ai, oi, _ in bipartite_match_max_cardinality(src_list, node_list, max_distance=50.0)
+                }
+                assert bipartite == expected_bipartite
+
+                for profile, match_type in ((SWITZERLAND, 'uic_ref_group_distance'), (None, 'name_group_distance')):
+                    output = match(src_list, node_list, profile) if profile else match(src_list, node_list)
+                    got = {(r.source_node.key, r.osm_node.node_id) for r in output.matched if r.match_type == match_type}
+                    assert got == expected_bipartite
+
 
 class TestPipelineRunner:
     def test_empty_predicates_returns_all_unmatched(self):
