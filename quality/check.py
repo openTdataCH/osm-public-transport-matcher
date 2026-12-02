@@ -1,4 +1,4 @@
-"""Validate ownership, documentation references, and source import boundaries."""
+"""Validate the module catalog, file ownership, and source import boundaries."""
 from __future__ import annotations
 
 import ast
@@ -73,7 +73,7 @@ def architecture_errors(root: Path = ROOT):
 def catalog_errors(root: Path = ROOT):
     from jsonschema import Draft202012Validator
 
-    catalog = json.loads((root / "quality/modules.yml").read_text(encoding="utf-8"))
+    catalog = json.loads((root / "quality/modules.json").read_text(encoding="utf-8"))
     schema = json.loads((root / "quality/modules.schema.json").read_text(encoding="utf-8"))
     errors = [error.message for error in Draft202012Validator(schema).iter_errors(catalog)]
     if errors:
@@ -92,10 +92,6 @@ def catalog_errors(root: Path = ROOT):
         for pattern in module["paths"]["tests"]:
             if not any(root.glob(pattern)):
                 errors.append(f"{module['id']}: missing test {pattern}")
-        for paths in module["docs"].values():
-            for path in paths:
-                if not (root / path).is_file():
-                    errors.append(f"{module['id']}: missing document {path}")
     for path in sorted(source_files(root, catalog)):
         if len(owners.get(path, set())) != 1:
             errors.append(f"{path.relative_to(root)}: expected exactly one owner, got {sorted(owners.get(path, set()))}")
@@ -108,7 +104,7 @@ def main():
     errors = catalog_errors() + architecture_errors()
     if errors:
         raise SystemExit("\n".join(errors))
-    print("Engine catalog, documentation, and architecture checks passed.")
+    print("Engine catalog and architecture checks passed.")
 
 
 if __name__ == "__main__":

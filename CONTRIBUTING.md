@@ -17,10 +17,10 @@ For only the core, install `.[test]` and run `tests/test_api.py`, `tests/test_ma
 
 ## Quality workflow for a change
 
-Before editing, identify the responsibility in [the module catalog](quality/modules.yml):
+Before editing, identify the responsibility in [the module catalog](quality/modules.json):
 source-neutral matching, external-data integrations, or result production and
-engine tooling. Preserve its named invariants and update the source/test/docs
-associations when adding or moving files. Ownership discovery includes new
+engine tooling. Update the source/test associations and declared dependencies
+when adding or moving files. Ownership discovery includes new
 nonignored files outside the usual directories; an unowned script is an error.
 
 During development, run the affected regression tests and

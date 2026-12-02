@@ -30,7 +30,7 @@ optional tool installation described below.
 
 | Command | What it verifies or produces |
 |---|---|
-| `make quality-fast` | Catalog schema, ownership, documentation/test references, static import boundaries, and Ruff `E9`/`F` correctness rules across `src`, `tests`, and `quality` |
+| `make quality-fast` | Catalog schema, ownership, test references, static import boundaries, and Ruff `E9`/`F` correctness rules across `src`, `tests`, and `quality` |
 | `make quality-test` | The complete engine pytest suite, branch coverage JSON/XML, and JUnit XML |
 | `make quality` | Both commands above; this is the ordinary engine CI gate |
 | `make quality-mutation` | A selected sample of result-validator mutations and a report restricted to that sample |
@@ -56,20 +56,18 @@ the app runner does this when the engine checkout is mounted read-only.
 
 ## Ownership and catalog changes
 
-[modules.yml](modules.yml) uses JSON syntax, which is also valid YAML, and is
-validated against [modules.schema.json](modules.schema.json). Edit these manual
-inputs when responsibilities or the public contract change:
+[modules.json](modules.json) is validated against
+[modules.schema.json](modules.schema.json), the same schema the application uses
+for its own catalog. Edit it when responsibilities or module dependencies change:
 
-| Module | Responsibility and risk |
+| Module | Responsibility |
 |---|---|
-| `engine.core-matching` | Critical: normalised matching, allocation, route comparison, problem detection, and related progress/statistics support |
-| `engine.integrations` | High: acquisition, adapters, dataset profiles, composition, caches, and acquisition benchmarks |
-| `engine.result-producer` | Critical: result validation/publication, public API and CLI, quality tooling, workflows, and deployment configuration |
+| `engine.core-matching` | Normalised matching, allocation, route comparison, problem detection, and related progress/statistics support |
+| `engine.integrations` | Acquisition, adapters, dataset profiles, composition, caches, and acquisition benchmarks |
+| `engine.result-producer` | Result validation/publication, public API and CLI, quality tooling, workflows, and deployment configuration |
 
-Each module declares an owner, review date, responsibility, criticality,
-invariants, entry points, source globs, test associations, documentation by
-purpose, and contracts/dependencies. These are maintained judgments, not metrics
-inferred from directory names. Tests may be associated with multiple modules.
+Each module declares a title, responsibility, source globs, test associations,
+and the modules it depends on. Tests may be associated with multiple modules.
 The result bundle connects producer and consumer owners; it does not create a
 second owner for the same source file.
 
@@ -84,18 +82,15 @@ metadata, bytecode, and historical/raw measurements.
 
 When adding a file or moving a responsibility:
 
-1. Select its responsibility owner and update that module's source globs if needed.
-2. Associate the tests and update the relevant explanation, reference, operations,
-   or decision documentation. Do not reduce criticality to accommodate weak tests.
-3. Update entry points, invariants, contracts, and the review date when their
-   meaning changes. Add exclusions only for a documented nonproduction category.
-4. Run `make quality-fast`, then `make quality` for the complete engine evidence.
+1. Select its owning module and update that module's source globs if needed.
+2. Associate the tests, and update `dependencies` when the module starts or stops
+   referencing another one. Add exclusions only for a documented nonproduction category.
+3. Run `make quality-fast`, then `make quality` for the complete engine evidence.
 
 The standalone check verifies the schema, unique ownership/IDs, nonempty source
-and test globs, existing documentation, and the import rules below. The app's
-combined catalog check additionally resolves declared entry-point symbols and
-cross-repository contracts. A schema-valid catalog does not prove an invariant;
-its associated tests provide that evidence.
+and test globs, and the import rules below. The app's combined catalog check
+additionally fails on any cross-module code reference that `dependencies` does
+not declare.
 
 ## Source boundaries and the public policy API
 

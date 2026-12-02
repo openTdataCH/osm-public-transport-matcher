@@ -1,4 +1,5 @@
 {
+  "$schema": "./modules.schema.json",
   "schema_version": 1,
   "repository": "engine",
   "source_roots": [
@@ -46,9 +47,6 @@
     {
       "id": "engine.core-matching",
       "title": "Source-neutral matching and problem detection",
-      "owner": "Engine maintainers",
-      "reviewed": "2026-09-22",
-      "criticality": "critical",
       "responsibility": "Allocate normalized source and OSM entities using explicit policies, compare routes, and identify matching problems.",
       "paths": {
         "source": [
@@ -71,46 +69,11 @@
           "tests/test_architecture.py"
         ]
       },
-      "entrypoints": [
-        "osm_public_transport_matcher.api:match"
-      ],
-      "contracts": {
-        "produces": [
-          "normalized-matching-output"
-        ],
-        "consumes": [
-          "normalized-source-and-osm-records"
-        ],
-        "database": []
-      },
-      "invariants": [
-        "Core never reads acquisition data or imports dataset profiles, integrations, result serialization, or the review application.",
-        "Matching partitions input entities into matched and unmatched records without inventing identities.",
-        "Distance allocation never reuses a candidate and respects its configured distance cap.",
-        "Progress phases obey the documented lifecycle."
-      ],
-      "docs": {
-        "explanation": [
-          "documentation/2. Matching process.md",
-          "documentation/4. Problems.md"
-        ],
-        "reference": [
-          "CONTRIBUTING.md",
-          "documentation/5.3 Pipeline progress contract.md"
-        ],
-        "operations": [],
-        "decision": [
-          "quality/README.md"
-        ]
-      },
       "dependencies": []
     },
     {
       "id": "engine.integrations",
       "title": "Acquisition, adapters, and dataset profiles",
-      "owner": "Engine maintainers",
-      "reviewed": "2026-09-22",
-      "criticality": "high",
       "responsibility": "Acquire, normalize, and cache external data with explicit dataset-specific policies and provenance.",
       "paths": {
         "source": [
@@ -125,38 +88,6 @@
           "tests/test_gtfs_columnar.py"
         ]
       },
-      "entrypoints": [
-        "osm_public_transport_matcher.adapters.gtfs:run_gtfs",
-        "osm_public_transport_matcher.swiss:run_matching"
-      ],
-      "contracts": {
-        "produces": [
-          "normalized-source-and-osm-records"
-        ],
-        "consumes": [
-          "gtfs",
-          "osm",
-          "atlas"
-        ],
-        "database": []
-      },
-      "invariants": [
-        "Source identities retain their dataset namespace.",
-        "Acquisition dependencies remain optional for core consumers.",
-        "Cache reuse requires matching source and processing fingerprints."
-      ],
-      "docs": {
-        "explanation": [
-          "documentation/1. Input integrations & acquisition.md"
-        ],
-        "reference": [
-          "CONTRIBUTING.md"
-        ],
-        "operations": [
-          "documentation/5. Operations & performance.md"
-        ],
-        "decision": []
-      },
       "dependencies": [
         "engine.core-matching"
       ]
@@ -164,9 +95,6 @@
     {
       "id": "engine.result-producer",
       "title": "Result contract and CLI publication",
-      "owner": "Engine maintainers",
-      "reviewed": "2026-09-22",
-      "criticality": "critical",
       "responsibility": "Validate and atomically publish versioned bundles, expose the public API and CLI, and maintain engine quality and deployment tooling.",
       "paths": {
         "source": [
@@ -177,7 +105,6 @@
           ".github/**/*.yml",
           "quality/**/*.py",
           "quality/**/*.json",
-          "quality/**/*.yml",
           "pyproject.toml",
           "Makefile",
           "Dockerfile"
@@ -186,40 +113,6 @@
           "tests/test_results.py",
           "tests/test_quality_properties.py",
           "tests/test_architecture.py"
-        ]
-      },
-      "entrypoints": [
-        "osm_public_transport_matcher.results:write_bundle",
-        "osm_public_transport_matcher.results:validate_bundle",
-        "osm_public_transport_matcher.cli:main"
-      ],
-      "contracts": {
-        "produces": [
-          "result-bundle-v1"
-        ],
-        "consumes": [
-          "normalized-matching-output"
-        ],
-        "database": []
-      },
-      "invariants": [
-        "Invalid or incomplete output never publishes a result directory.",
-        "Existing result directories are never overwritten.",
-        "Bundle checksums, counts, identities, and relationships are independently validated.",
-        "The engine never imports the review application."
-      ],
-      "docs": {
-        "explanation": [
-          "README.md"
-        ],
-        "reference": [
-          "documentation/Result bundle format.md"
-        ],
-        "operations": [
-          "quality/README.md"
-        ],
-        "decision": [
-          "quality/README.md"
         ]
       },
       "dependencies": [
