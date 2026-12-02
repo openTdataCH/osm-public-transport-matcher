@@ -87,7 +87,11 @@ def _build_groups(source, osm, profile):
             safe_references.add(reference)
     nodes = [node for node in nodes if node.station_ref in safe_references]
     counts = Counter(node.station_ref for node in nodes if node.station_ref)
-    names = {node.name: node.station_ref for node in nodes if node.name and node.station_ref}
+    stations_by_name = defaultdict(set)
+    for node in nodes:
+        if node.name and node.station_ref:
+            stations_by_name[node.name].add(node.station_ref)
+    names = {name: next(iter(refs)) for name, refs in stations_by_name.items() if len(refs) == 1}
     distances = defaultdict(list)
     for node in nodes:
         candidates = osm._uic_ref_dict.get(node.station_ref, [])

@@ -709,6 +709,29 @@ class TestOsmGroupingPolicy:
             assert pairs == {('ptv2_pair_uic_ref_equal_count', frozenset({'p1', 'sp1'})),
                              ('ptv2_pair_uic_ref_equal_count', frozenset({'p2', 'sp2'}))}
 
+    def test_ambiguous_station_name_is_not_anchored_in_any_input_order(self):
+        # Two stations share the name "Dorf" (one stop vs two stops). The last
+        # station listed used to overwrite the name→station dict and pick
+        # between ptv2_pair_name_equal_count and ptv2_pair_name.
+        stops = [
+            _source_row('s1', '8500001', '', 'Dorf', 47.0, 8.0),
+            _source_row('s2', '8500002', '', 'Dorf', 47.5, 8.5),
+            _source_row('s3', '8500002', '', 'Dorf', 47.5001, 8.5),
+            _source_row('s4', '8500003', '', 'Unique', 47.2, 8.2),
+        ]
+        nodes = [
+            OsmNode('p_amb', 47.0, 8.0, uic_name='Dorf', public_transport='platform'),
+            OsmNode('sp_amb', 47.00005, 8.0, uic_name='Dorf', public_transport='stop_position'),
+            OsmNode('p_uniq', 47.2, 8.2, uic_name='Unique', public_transport='platform'),
+            OsmNode('sp_uniq', 47.20005, 8.2, uic_name='Unique', public_transport='stop_position'),
+        ]
+
+        for source_order in itertools.permutations(stops):
+            pairs = {(unit.group_kind, frozenset(member.node_id for member in unit.members))
+                     for unit in match(list(source_order), nodes, SWITZERLAND).osm_stop_units
+                     if unit.stop_kind == 'pair'}
+            assert pairs == {('ptv2_pair_name_equal_count', frozenset({'p_uniq', 'sp_uniq'}))}
+
     def test_uic_grouping_accepts_incomplete_relaxed_pairs(self):
         ctx = _build_ctx(
             [_source_row('s1', 'u1', '1', 'Stop', 47.0, 8.0)],
