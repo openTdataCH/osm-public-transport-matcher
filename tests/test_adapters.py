@@ -335,3 +335,33 @@ def test_station_way_without_center_sits_at_its_member_nodes_in_both_readers(tmp
     stops = process_osm_routes_data(path.read_text(), out_dir=None)['osm_route_relation_stops']
     assert stops['osm_node_id'].tolist() == ['way_5']
     assert (stops['stop_lat'][0], stops['stop_lon'][0]) == pytest.approx((48.1, 2.2))
+
+
+def test_atlas_duplicate_groups_require_matching_operator():
+    from osm_public_transport_matcher.adapters.atlas import atlas_records, atlas_state
+
+    frame = pd.DataFrame([
+        {
+            'sloid': 'ch:1:sloid:1:0:1', 'number': '8500001', 'designation': 'A',
+            'designationOfficial': 'Alpha', 'wgs84North': 47.0, 'wgs84East': 8.0,
+            'servicePointBusinessOrganisation': 'ch:1:sboid:100001',
+            'servicePointBusinessOrganisationAbbreviationEn': 'SBB',
+        },
+        {
+            'sloid': 'ch:1:sloid:1:0:2', 'number': '8500001', 'designation': 'A',
+            'designationOfficial': 'Alpha', 'wgs84North': 47.0, 'wgs84East': 8.0,
+            'servicePointBusinessOrganisation': 'ch:1:sboid:100001',
+            'servicePointBusinessOrganisationAbbreviationEn': 'SBB',
+        },
+        {
+            'sloid': 'ch:1:sloid:1:0:3', 'number': '8500001', 'designation': 'A',
+            'designationOfficial': 'Alpha', 'wgs84North': 47.0, 'wgs84East': 8.0,
+            'servicePointBusinessOrganisation': 'ch:1:sboid:100002',
+            'servicePointBusinessOrganisationAbbreviationEn': 'PAG',
+        },
+    ])
+    state = atlas_state(atlas_records(frame))
+    assert state.duplicate_key_map == {
+        'atlas:ch:1:sloid:1:0:1': ['atlas:ch:1:sloid:1:0:1', 'atlas:ch:1:sloid:1:0:2'],
+        'atlas:ch:1:sloid:1:0:2': ['atlas:ch:1:sloid:1:0:1', 'atlas:ch:1:sloid:1:0:2'],
+    }

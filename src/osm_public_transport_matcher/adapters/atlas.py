@@ -42,7 +42,8 @@ def atlas_state(records: list[SourceStop], route_data: dict | None = None) -> So
     groups = defaultdict(list)
     for stop in records:
         if stop.station_ref and stop.platform_code:
-            groups[(stop.station_ref, stop.platform_code)].append(stop.key)
+            operator = stop.operator_id or stop.operator
+            groups[(stop.station_ref, stop.platform_code, operator)].append(stop.key)
     duplicate_keys = {}
     for group in groups.values():
         if len(group) > 1:
