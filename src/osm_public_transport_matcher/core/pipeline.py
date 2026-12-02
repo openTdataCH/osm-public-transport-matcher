@@ -50,7 +50,10 @@ class MatchingContext:
                match_type: str,
                distance_m: float,
                notes: str,
-               evidence: dict | None = None) -> None:
+               evidence: dict | None = None,
+               *,
+               lock_source: bool = True,
+               lock_osm: bool = True) -> None:
         """
         Atomically records a match and immediately mutates locks in the State managers
         to prevent subsequent iterations within the same predicate from double-booking nodes.
@@ -58,6 +61,12 @@ class MatchingContext:
         Handles group expansion symmetrically for both source and OSM sides:
         - source group siblings get ``source_duplicate_propagation`` records
         - OSM group siblings get ``osm_pair_propagation`` records
+
+        Callers that intentionally commit the same OSM unit to multiple source stops
+        (or the same source unit to multiple OSM elements) in one batch can pass
+        ``lock_osm=False`` or ``lock_source=False`` so group propagation applies
+        symmetrically across the batch, then finalize locks with
+        ``lock_osm_entry()`` / ``lock_source_entry()``.
         """
         # Keep original references for group expansion checks
         source_entry = source_node
@@ -77,9 +86,10 @@ class MatchingContext:
         )
         self.all_matches.append(record)
 
-        # 2. Secure locks immediately
-        self.source.add_matched_key(source_node.key)
-        if osm_node.node_id and osm_node.node_id != 'NA':
+        # 2. Secure locks immediately (unless deferred for a multi-match batch)
+        if lock_source:
+            self.source.add_matched_key(source_node.key)
+        if lock_osm and osm_node.node_id and osm_node.node_id != 'NA':
             self.osm.mark_used(osm_node.node_id)
 
         # 3. source group expansion (source_duplicate_propagation)
@@ -100,7 +110,8 @@ class MatchingContext:
                     evidence={'representative_source_key': source_node.key},
                 )
                 self.all_matches.append(sib_record)
-                self.source.add_matched_key(member.key)
+                if lock_source:
+                    self.source.add_matched_key(member.key)
 
         # 4. OSM group expansion (osm_pair_propagation)
         if hasattr(osm_entry, 'is_group') and osm_entry.is_group:
@@ -125,7 +136,28 @@ class MatchingContext:
                     evidence={'representative_osm_id': osm_node.node_id},
                 )
                 self.all_matches.append(osm_record)
-                self.osm.mark_used(member.node_id)
+                if lock_osm:
+                    self.osm.mark_used(member.node_id)
+
+    def lock_source_entry(self, source_entry) -> None:
+        """Lock a source stop and any duplicate siblings after a deferred batch commit."""
+        source_node = getattr(source_entry, 'representative', source_entry)
+        self.source.add_matched_key(source_node.key)
+        if hasattr(source_entry, 'is_group') and source_entry.is_group:
+            for member in source_entry.get_members():
+                self.source.add_matched_key(member.key)
+
+    def lock_osm_entry(self, osm_entry) -> None:
+        """Lock an OSM element and any propagated pair partners after a deferred batch commit."""
+        osm_node = getattr(osm_entry, 'representative', osm_entry)
+        if osm_node.node_id and osm_node.node_id != 'NA':
+            self.osm.mark_used(osm_node.node_id)
+        if hasattr(osm_entry, 'is_group') and osm_entry.is_group:
+            if getattr(osm_entry, 'group_type', None) == 'ptv2_two_sided_stop':
+                return
+            for member in osm_entry.get_members():
+                if member.node_id and member.node_id != 'NA':
+                    self.osm.mark_used(member.node_id)
 
 
 # ---------------------------------------------------------------------------

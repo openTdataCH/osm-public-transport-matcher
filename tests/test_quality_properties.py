@@ -146,6 +146,35 @@ def test_matching_classifies_every_entity_once_and_links_one_to_one(profile, sce
         assert stop in shared_stops or len(elements) == 1, f"Stop {stop} linked to OSM elements {sorted(elements)}"
 
 
+def _canonical_match_view(output):
+    matched = frozenset((r.source_node.key, r.osm_node.key, r.match_type) for r in output.matched)
+    units = frozenset(
+        (
+            u.stop_kind,
+            u.group_kind,
+            u.representative_node_id,
+            frozenset((m.node_id, m.member_role) for m in u.members),
+        )
+        for u in output.osm_stop_units
+    )
+    unmatched_source = frozenset(stop.key for stop in output.unmatched_source)
+    unmatched_osm = frozenset(node.key for node in output.unmatched_osm)
+    return matched, units, unmatched_source, unmatched_osm
+
+
+@pytest.mark.parametrize("profile", [MatchingProfile(), SWITZERLAND], ids=["generic", "switzerland"])
+@settings(max_examples=200, deadline=None, derandomize=True)
+@given(data=st.data(), scenario=competing_stops())
+def test_matching_and_stop_units_are_permutation_invariant(profile, data, scenario):
+    sources, nodes, duplicates = scenario
+    perm_sources = data.draw(st.permutations(sources))
+    perm_nodes = data.draw(st.permutations(nodes))
+
+    baseline = match(SourceState(sources, duplicate_key_map=duplicates), nodes, profile)
+    shuffled = match(SourceState(perm_sources, duplicate_key_map=duplicates), perm_nodes, profile)
+    assert _canonical_match_view(shuffled) == _canonical_match_view(baseline)
+
+
 GRID_POINT = st.tuples(st.integers(-5, 5), st.integers(-5, 5))  # steps of about 11 m north and 7.5 m east
 
 

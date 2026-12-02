@@ -34,12 +34,13 @@ def _filter_current_candidates(ctx: MatchingContext, candidates: list[tuple[OsmN
 def bipartite_match_max_cardinality(
     source_entries: list[SourceStop],
     osm_nodes: list[OsmNode],
-    max_distance: float,
+    max_distance: float | None,
 ) -> list[tuple[int, int, float]]:
-    """Compute a conflict-free maximum-cardinality assignment under distance cap.
+    """Compute a conflict-free maximum-cardinality assignment under an optional distance cap.
 
     Objective order:
-    1) maximize number of valid Source->OSM matches (distance <= max_distance)
+    1) maximize number of valid Source->OSM matches (all pairs when ``max_distance`` is ``None``,
+       else pairs with ``distance <= max_distance``)
     2) minimize total matched distance among those maximum-cardinality solutions
 
     Rows and columns are ordered by source key and OSM node id before solving,
@@ -67,6 +68,13 @@ def bipartite_match_max_cardinality(
     a = np.sin(dlat / 2) ** 2 + np.cos(lat1) * np.cos(lat2) * np.sin(dlon / 2) ** 2
     c = 2 * np.arctan2(np.sqrt(a), np.sqrt(1.0 - a))
     dist_matrix = 6371000.0 * c
+
+    if max_distance is None:
+        row_ind, col_ind = linear_sum_assignment(dist_matrix)
+        return [
+            (source_order[int(ai)], osm_order[int(oi)], float(dist_matrix[ai, oi]))
+            for ai, oi in zip(row_ind, col_ind)
+        ]
 
     valid = dist_matrix <= max_distance
     if not np.any(valid):

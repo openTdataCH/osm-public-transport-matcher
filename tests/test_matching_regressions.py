@@ -1078,3 +1078,229 @@ class TestUncontestedRuleChoices:
         for source_order in itertools.permutations(stops):
             output = match(list(source_order), nodes, profile)
             assert output.matched == []
+
+
+class TestSymmetricReferencePropagation:
+    """Station-level one_osm and one_source shortcuts propagate group partners symmetrically."""
+
+    def test_reference_one_osm_propagates_osm_pair_to_every_stop_in_any_input_order(self):
+        stops = [
+            _source_row('10004:0:119658', '8510004', '', 'Cully, Hôpital de Lavaux', 46.48900, 6.73000),
+            _source_row('10004:0:60071', '8510004', '', 'Cully, Hôpital de Lavaux', 46.48912, 6.73000),
+        ]
+        nodes = [
+            OsmNode('8517929566', 46.48901, 6.73000, uic_ref='8510004', public_transport='platform'),
+            OsmNode('12137026666', 46.48904, 6.73002, uic_ref='8510004', public_transport='stop_position'),
+        ]
+        expected = {
+            ('10004:0:119658', '8517929566', 'uic_reference_one_osm'),
+            ('10004:0:119658', '12137026666', 'osm_pair_propagation'),
+            ('10004:0:60071', '8517929566', 'uic_reference_one_osm'),
+            ('10004:0:60071', '12137026666', 'osm_pair_propagation'),
+        }
+
+        for source_order in itertools.permutations(stops):
+            for node_order in itertools.permutations(nodes):
+                output = match(list(source_order), list(node_order), SWITZERLAND)
+                assert {(r.source_node.source_id, r.osm_node.node_id, r.match_type) for r in output.matched} == expected
+                assert output.unmatched_source == []
+                assert output.unmatched_osm == []
+
+    def test_reference_one_osm_does_not_steal_already_used_pair_partner(self):
+        ctx = _build_ctx(
+            [
+                _source_row('s1', '8510004', '', 'Stop', 46.48900, 6.73000),
+                _source_row('s2', '8510004', '', 'Stop', 46.48912, 6.73000),
+            ],
+            [
+                _osm_entry('rep', 46.48901, 6.73000, uic_ref='8510004', public_transport='platform'),
+                _osm_entry('sib', 46.48904, 6.73002, uic_ref='8510004', public_transport='stop_position'),
+            ],
+        )
+        ctx.osm._group_representative = {'sib': 'rep'}
+        ctx.osm._group_siblings = {'rep': ('ptv2_pair_uic_ref', [ctx.osm._to_osm_node(ctx.osm._all_nodes['sib'])])}
+        ctx.osm.mark_used('sib')
+
+        ReferencePredicate().run(ctx)
+
+        assert [(r.source_node.source_id, r.osm_node.node_id, r.match_type) for r in ctx.all_matches] == [
+            ('s1', 'rep', 'uic_reference_one_osm'),
+            ('s2', 'rep', 'uic_reference_one_osm'),
+        ]
+        assert ctx.osm.is_used('rep') is True
+
+    def test_reference_one_osm_does_not_propagate_or_lock_two_sided_stop_members(self):
+        ctx = _build_ctx(
+            [
+                _source_row('s1', '8510005', '', 'Stop', 47.40000, 8.40000),
+                _source_row('s2', '8510005', '', 'Stop', 47.40010, 8.40000),
+                _source_row('s3', '8510005', '', 'Stop', 47.40020, 8.40000),
+            ],
+            [
+                _osm_entry('side_1', 47.40005, 8.40000, uic_ref='8510005', public_transport='platform'),
+                _osm_entry('middle', 47.40010, 8.40000, uic_ref='8510005', public_transport='stop_position'),
+                _osm_entry('side_2', 47.40015, 8.40000, uic_ref='8510005', public_transport='platform'),
+            ],
+        )
+        ctx.osm._register_two_sided_stop(
+            ctx.osm._all_nodes['side_1'], ctx.osm._all_nodes['side_2'], ctx.osm._all_nodes['middle']
+        )
+
+        ReferencePredicate().run(ctx)
+
+        assert [(r.source_node.source_id, r.osm_node.node_id, r.match_type) for r in ctx.all_matches] == [
+            ('s1', 'side_1', 'uic_reference_one_osm'),
+            ('s2', 'side_1', 'uic_reference_one_osm'),
+            ('s3', 'side_1', 'uic_reference_one_osm'),
+        ]
+        assert ctx.osm.is_used('side_1') is True
+        assert ctx.osm.is_used('side_2') is False
+        assert ctx.osm.is_used('middle') is False
+
+    def test_reference_one_source_propagates_source_duplicate_to_every_osm_in_any_order(self):
+        a = _source_row('a', '8510006', 'A', 'Stop', 47.0, 8.0)
+        b = _source_row('b', '8510006', 'A', 'Stop', 47.0, 8.00001)
+        nodes = [
+            OsmNode('osm_1', 47.0, 8.0, uic_ref='8510006', public_transport='platform'),
+            OsmNode('osm_2', 47.001, 8.0, uic_ref='8510006', public_transport='platform'),
+        ]
+        expected = {
+            ('a', 'osm_1', 'uic_reference_one_source'),
+            ('b', 'osm_1', 'source_duplicate_propagation'),
+            ('a', 'osm_2', 'uic_reference_one_source'),
+            ('b', 'osm_2', 'source_duplicate_propagation'),
+        }
+
+        for node_order in itertools.permutations(nodes):
+            source = SourceState([a, b], {a.key: [a.key, b.key], b.key: [a.key, b.key]})
+            output = match(source, list(node_order), SWITZERLAND)
+            assert {(r.source_node.source_id, r.osm_node.node_id, r.match_type) for r in output.matched} == expected
+            assert output.unmatched_source == []
+            assert output.unmatched_osm == []
+
+
+class TestReferenceLocalRefBipartiteAssignment:
+    """Station reference local_ref buckets assign by minimum total distance in any input order."""
+
+    def test_vevey_case_picks_closer_local_ref_candidate_in_any_order(self):
+        stops = [
+            _source_row('1200:0:1724', '8501200', '4', 'Vevey', 46.46310, 6.84250),
+            _source_row('1200:3:5', '8501200', '5', 'Vevey', 46.46300, 6.84260),
+        ]
+        nodes = [
+            OsmNode('1122358936', 46.46322, 6.84250, uic_ref='8501200', local_ref='4', public_transport='platform'),
+            OsmNode('7297156659', 46.46423, 6.84250, uic_ref='8501200', local_ref='4', public_transport='platform'),
+            OsmNode('1122358937', 46.46305, 6.84260, uic_ref='8501200', local_ref='5', public_transport='platform'),
+        ]
+        expected = {
+            ('1200:0:1724', '1122358936', 'uic_reference_local_ref'),
+            ('1200:3:5', '1122358937', 'uic_reference_local_ref'),
+        }
+
+        for source_order in itertools.permutations(stops):
+            for node_order in itertools.permutations(nodes):
+                output = match(list(source_order), list(node_order), SWITZERLAND)
+                assert {(r.source_node.source_id, r.osm_node.node_id, r.match_type) for r in output.matched} == expected
+                assert [n.node_id for n in output.unmatched_osm] == ['7297156659']
+
+    def test_same_local_ref_bucket_minimizes_total_distance_in_any_order(self):
+        # Two stops and two OSM nodes sharing (uic_ref, local_ref='A') on a line:
+        # s1 at 0, s2 at 10; o_near at 8, o_far at 30.
+        # Optimal bipartite pairing: s1->o_near (8) + s2->o_far (20) = 28 vs s1->o_far (30) + s2->o_near (2) = 32.
+        stops = [
+            _source_row('s1', '8501201', 'A', 'Station', 47.00000, 8.00000),
+            _source_row('s2', '8501201', 'A', 'Station', 47.00010, 8.00000),
+        ]
+        nodes = [
+            OsmNode('o_near', 47.00008, 8.00000, uic_ref='8501201', local_ref='A', public_transport='platform'),
+            OsmNode('o_far', 47.00030, 8.00000, uic_ref='8501201', local_ref='A', public_transport='platform'),
+        ]
+        expected = {
+            ('s1', 'o_near', 'uic_reference_local_ref'),
+            ('s2', 'o_far', 'uic_reference_local_ref'),
+        }
+
+        for source_order in itertools.permutations(stops):
+            for node_order in itertools.permutations(nodes):
+                output = match(list(source_order), list(node_order), SWITZERLAND)
+                assert {(r.source_node.source_id, r.osm_node.node_id, r.match_type) for r in output.matched} == expected
+
+    def test_contested_single_local_ref_goes_to_closer_stop_in_any_order(self):
+        stops = [
+            _source_row('far', '8501202', 'B', 'Station', 47.00030, 8.00000),
+            _source_row('near', '8501202', 'B', 'Station', 47.00005, 8.00000),
+        ]
+        nodes = [
+            OsmNode('o_b', 47.00000, 8.00000, uic_ref='8501202', local_ref='B', public_transport='platform'),
+            OsmNode('o_other', 47.01000, 8.00000, uic_ref='8501202', local_ref='C', public_transport='platform'),
+        ]
+        profile = MatchingProfile(
+            predicate_names=('reference',),
+            station_reference_matching=True,
+            reference_rules=SWITZERLAND.reference_rules,
+        )
+
+        for source_order in itertools.permutations(stops):
+            for node_order in itertools.permutations(nodes):
+                output = match(list(source_order), list(node_order), profile)
+                assert {(r.source_node.source_id, r.osm_node.node_id, r.match_type) for r in output.matched} == {
+                    ('near', 'o_b', 'uic_reference_local_ref'),
+                }
+
+    def test_local_ref_exact_distance_tie_is_deterministic_in_any_order(self):
+        stops = [
+            _source_row('s1', '8501203', '1', 'Station', 47.00000, 8.00000),
+            _source_row('s2', '8501203', '1', 'Station', 47.00000, 8.00000),
+        ]
+        nodes = [
+            OsmNode('osm_a', 47.00010, 8.00000, uic_ref='8501203', local_ref='1', public_transport='platform'),
+            OsmNode('osm_b', 46.99990, 8.00000, uic_ref='8501203', local_ref='1', public_transport='platform'),
+        ]
+        expected = None
+        for source_order in itertools.permutations(stops):
+            for node_order in itertools.permutations(nodes):
+                output = match(list(source_order), list(node_order), SWITZERLAND)
+                result = {(r.source_node.source_id, r.osm_node.node_id, r.match_type) for r in output.matched}
+                if expected is None:
+                    expected = result
+                assert result == expected
+
+    def test_local_ref_reference_has_no_distance_limit(self):
+        stops = [
+            _source_row('s1', '8501204', '1', 'Station', 47.00000, 8.00000),
+            _source_row('s2', '8501204', '2', 'Station', 47.00000, 8.00000),
+        ]
+        # ~556 m away (well beyond max_distance=50 m and long_distance=150 m)
+        nodes = [
+            OsmNode('osm_1', 47.00500, 8.00000, uic_ref='8501204', local_ref='1', public_transport='platform'),
+            OsmNode('osm_2', 47.00600, 8.00000, uic_ref='8501204', local_ref='2', public_transport='platform'),
+        ]
+        profile = MatchingProfile(
+            predicate_names=('reference',),
+            station_reference_matching=True,
+            reference_rules=SWITZERLAND.reference_rules,
+        )
+
+        output = match(stops, nodes, profile)
+        assert {(r.source_node.source_id, r.osm_node.node_id, r.match_type) for r in output.matched} == {
+            ('s1', 'osm_1', 'uic_reference_local_ref'),
+            ('s2', 'osm_2', 'uic_reference_local_ref'),
+        }
+
+    def test_stop_scoped_reference_refuses_ambiguous_local_ref(self):
+        from osm_public_transport_matcher import Reference, ReferenceRule
+
+        profile = MatchingProfile(
+            predicate_names=('reference',),
+            reference_rules=(ReferenceRule('feed-stop', 'gtfs:stop_id', scope='stop'),),
+        )
+        stops = [
+            SourceStop('feed', 's1', 47.0, 8.0, platform_code='1', references=(Reference('feed-stop', 'X', scope='stop'),)),
+        ]
+        nodes = [
+            OsmNode('osm_1', 47.0, 8.0, local_ref='1', tags={'gtfs:stop_id': 'X'}),
+            OsmNode('osm_2', 47.001, 8.0, local_ref='1', tags={'gtfs:stop_id': 'X'}),
+        ]
+
+        output = match(stops, nodes, profile)
+        assert output.matched == []
