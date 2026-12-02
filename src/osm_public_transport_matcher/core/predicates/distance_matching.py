@@ -7,9 +7,11 @@ Three predicates, each progressively looser:
 * **LocalRefDistancePredicate** – exact ``local_ref`` match within *max_distance*
 * **NearestDistancePredicate** – only-candidate or ratio-test proximity match
 """
-import numpy as np
 from collections import defaultdict
+from collections.abc import Callable
 import logging
+from typing import NamedTuple
+import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 from osm_public_transport_matcher.core.pipeline import MatchingContext
@@ -184,54 +186,88 @@ class GroupDistancePredicate(BasePredicate):
 
 
 # ---------------------------------------------------------------------------
+# Shared helper – batch radius query with uncontested per-stop proposals
+# ---------------------------------------------------------------------------
+
+class _RadiusProposal(NamedTuple):
+    osm_node: OsmNode
+    match_type: str
+    distance_m: float
+    notes: str
+
+
+def _run_radius_proposals(
+    ctx: MatchingContext,
+    propose: Callable[[SourceStop, list[tuple[OsmNode, float]]], _RadiusProposal | None],
+) -> None:
+    """Batch-query OSM candidates within ``max_distance`` and commit uncontested proposals."""
+    unmatched = ctx.source.get_unmatched_records()
+    if not unmatched:
+        return
+
+    coords = [(e.lat, e.lon) for e in unmatched]
+    batch_candidates = ctx.osm.batch_query_radius(coords, ctx.max_distance)
+    proposals: dict[str, list[tuple[SourceStop, _RadiusProposal]]] = defaultdict(list)
+
+    for entry, raw_candidates in zip(unmatched, batch_candidates):
+        candidates = _filter_current_candidates(ctx, raw_candidates)
+        if not candidates:
+            continue
+        proposal = propose(entry, candidates)
+        if proposal is not None:
+            proposals[proposal.osm_node.node_id].append((entry, proposal))
+
+    for osm_id in sorted(proposals):
+        if len(proposals[osm_id]) != 1:
+            continue
+        entry, proposal = proposals[osm_id][0]
+        ctx.commit(
+            source_node=entry,
+            osm_node=proposal.osm_node,
+            match_type=proposal.match_type,
+            distance_m=proposal.distance_m,
+            notes=proposal.notes,
+        )
+
+
+# ---------------------------------------------------------------------------
 # Predicate 2 – local_ref within distance
 # ---------------------------------------------------------------------------
 
 class LocalRefDistancePredicate(BasePredicate):
     """Match by exact ``local_ref`` == source ``platform_code`` within *max_distance*."""
 
+    def _propose(
+        self,
+        entry: SourceStop,
+        candidates: list[tuple[OsmNode, float]],
+    ) -> _RadiusProposal | None:
+        desig = (entry.platform_code or '').strip()
+        if not desig:
+            return None
+
+        matching = [
+            (node, d) for node, d in candidates
+            if (node.local_ref or '').strip().lower() == desig.lower()
+        ]
+        if not matching:
+            return None
+
+        best_dist = min(d for _, d in matching)
+        best_nodes = [(node, d) for node, d in matching if d == best_dist]
+        if len(best_nodes) != 1:
+            return None
+
+        best_node, best_dist = best_nodes[0]
+        return _RadiusProposal(
+            osm_node=best_node,
+            match_type='local_ref_distance',
+            distance_m=best_dist,
+            notes="Exact local_ref match within max_distance",
+        )
+
     def run(self, ctx: MatchingContext) -> None:
-        unmatched = ctx.source.get_unmatched_records()
-        if not unmatched:
-            return
-
-        coords = [(e.lat, e.lon) for e in unmatched]
-        batch_candidates = ctx.osm.batch_query_radius(coords, ctx.max_distance)
-        proposals: dict[str, list[tuple]] = defaultdict(list)
-
-        for i, entry in enumerate(unmatched):
-            desig = (entry.platform_code or '').strip()
-            if not desig:
-                continue
-
-            # Will automatically omit used / station OSMs
-            candidates = _filter_current_candidates(ctx, batch_candidates[i])
-            matching = [
-                (node, d) for node, d in candidates
-                if (node.local_ref or '').strip().lower() == desig.lower()
-            ]
-            if not matching:
-                continue
-
-            best_dist = min(d for _, d in matching)
-            best_nodes = [(node, d) for node, d in matching if d == best_dist]
-            if len(best_nodes) != 1:
-                continue
-
-            best_node, best_dist = best_nodes[0]
-            proposals[best_node.node_id].append((entry, best_node, best_dist))
-
-        for osm_id in sorted(proposals):
-            if len(proposals[osm_id]) != 1:
-                continue
-            entry, best_node, best_dist = proposals[osm_id][0]
-            ctx.commit(
-                source_node=entry,
-                osm_node=best_node,
-                match_type='local_ref_distance',
-                distance_m=best_dist,
-                notes="Exact local_ref match within max_distance",
-            )
+        _run_radius_proposals(ctx, self._propose)
 
 
 # ---------------------------------------------------------------------------
@@ -251,60 +287,44 @@ class NearestDistancePredicate(BasePredicate):
         self.mode = mode
         self.pass_label = pass_label
 
-    def run(self, ctx: MatchingContext) -> None:
-        unmatched = ctx.source.get_unmatched_records()
-        if not unmatched:
-            return
-
-        coords = [(e.lat, e.lon) for e in unmatched]
-        batch_candidates = ctx.osm.batch_query_radius(coords, ctx.max_distance)
-        proposals: dict[str, list[tuple]] = defaultdict(list)
-
-        for i, entry in enumerate(unmatched):
-            # Collect all candidates within max_distance (already filters out used IDs & stations natively via KDTree)
-            candidates = _filter_current_candidates(ctx, batch_candidates[i])
+    def _propose(
+        self,
+        ctx: MatchingContext,
+        entry: SourceStop,
+        candidates: list[tuple[OsmNode, float]],
+    ) -> _RadiusProposal | None:
+        # Filter out candidates whose local_ref contradicts source platform_code
+        desig = (entry.platform_code or '').strip().lower()
+        if desig:
+            candidates = [
+                (node, d) for node, d in candidates
+                if not (node.local_ref or '').strip() or (node.local_ref or '').strip().lower() == desig
+            ]
             if not candidates:
-                continue
+                return None
 
-            # Filter out candidates whose local_ref contradicts source platform_code
-            desig = (entry.platform_code or '').strip().lower()
-            if desig:
-                candidates = [
-                    (node, d) for node, d in candidates
-                    if not (node.local_ref or '').strip() or (node.local_ref or '').strip().lower() == desig
-                ]
-                if not candidates:
-                    continue
+        candidates.sort(key=lambda x: (x[1], x[0].node_id))
 
-            candidates.sort(key=lambda x: (x[1], x[0].node_id))
+        # Case A: only candidate
+        if self.mode == 'single' and len(candidates) == 1:
+            node, d = candidates[0]
+            match_type = 'distance_only_candidate'
+            notes = 'Only candidate within max_distance'
+            if self.pass_label == 'second':
+                match_type = 'distance_only_candidate_second_pass'
+                notes = 'Only candidate within max_distance (second pass)'
+            return _RadiusProposal(node, match_type, d, notes)
 
-            # Case A: only candidate
-            if self.mode == 'single' and len(candidates) == 1:
-                node, d = candidates[0]
-                match_type = 'distance_only_candidate'
-                notes = 'Only candidate within max_distance'
-                if self.pass_label == 'second':
-                    match_type = 'distance_only_candidate_second_pass'
-                    notes = 'Only candidate within max_distance (second pass)'
-                proposals[node.node_id].append((entry, node, match_type, d, notes))
+        # Case B: ratio test
+        if self.mode == 'ratio' and len(candidates) > 1:
+            d1 = candidates[0][1]
+            d2 = candidates[1][1]
+            if d2 >= ctx.profile.ratio_min_second_distance and (d1 == 0 or d2 / d1 >= ctx.profile.ratio_factor):
+                node = candidates[0][0]
+                notes = f"Ratio test: d1={d1:.1f}m, d2={d2:.1f}m, ratio={(d2 / d1 if d1 else float('inf')):.1f}"
+                return _RadiusProposal(node, 'distance_ratio', d1, notes)
 
-            # Case B: ratio test
-            elif self.mode == 'ratio' and len(candidates) > 1:
-                d1 = candidates[0][1]
-                d2 = candidates[1][1]
-                if d2 >= ctx.profile.ratio_min_second_distance and (d1 == 0 or d2 / d1 >= ctx.profile.ratio_factor):
-                    node = candidates[0][0]
-                    notes = f"Ratio test: d1={d1:.1f}m, d2={d2:.1f}m, ratio={(d2 / d1 if d1 else float('inf')):.1f}"
-                    proposals[node.node_id].append((entry, node, 'distance_ratio', d1, notes))
+        return None
 
-        for osm_id in sorted(proposals):
-            if len(proposals[osm_id]) != 1:
-                continue
-            entry, node, match_type, d, notes = proposals[osm_id][0]
-            ctx.commit(
-                source_node=entry,
-                osm_node=node,
-                match_type=match_type,
-                distance_m=d,
-                notes=notes,
-            )
+    def run(self, ctx: MatchingContext) -> None:
+        _run_radius_proposals(ctx, lambda entry, candidates: self._propose(ctx, entry, candidates))
