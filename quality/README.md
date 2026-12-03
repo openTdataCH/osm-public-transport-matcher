@@ -63,7 +63,7 @@ for its own catalog. Edit it when responsibilities or module dependencies change
 | Module | Responsibility |
 |---|---|
 | `engine.core-matching` | Normalised matching, allocation, route comparison, problem detection, and related progress/statistics support |
-| `engine.integrations` | Acquisition, adapters, dataset profiles, composition, caches, and acquisition benchmarks |
+| `engine.integrations` | Acquisition, adapters, dataset profiles, composition, and caches |
 | `engine.result-producer` | Result validation/publication, public API and CLI, quality tooling, workflows, and deployment configuration |
 
 Each module declares a title, responsibility, source globs, test associations,
@@ -78,7 +78,7 @@ and explicitly named files such as `Makefile` must have exactly one owner.
 an undeclared directory is still discovered and fails when unowned. Source
 archives without `.git` use a filesystem inventory with generated directories
 pruned. The catalog's exclusions identify fixture data, test evidence, generated
-metadata, bytecode, and historical/raw measurements.
+metadata, bytecode, and raw analyzer evidence.
 
 When adding a file or moving a responsibility:
 

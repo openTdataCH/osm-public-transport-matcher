@@ -6,8 +6,7 @@
     "src",
     "scripts",
     ".github",
-    "quality",
-    "benchmarks"
+    "quality"
   ],
   "exclusions": [
     {
@@ -25,10 +24,6 @@
     {
       "pattern": "examples/**",
       "reason": "Example datasets and expected fixture outputs"
-    },
-    {
-      "pattern": "documentation/benchmarks/**",
-      "reason": "Historical generated performance measurements"
     },
     {
       "pattern": "quality/raw/**",
@@ -80,8 +75,7 @@
           "src/osm_public_transport_matcher/acquisition/**/*.py",
           "src/osm_public_transport_matcher/adapters/**/*.py",
           "src/osm_public_transport_matcher/profiles/**/*.py",
-          "src/osm_public_transport_matcher/swiss.py",
-          "benchmarks/**/*.py"
+          "src/osm_public_transport_matcher/swiss.py"
         ],
         "tests": [
           "tests/test_adapters*.py",

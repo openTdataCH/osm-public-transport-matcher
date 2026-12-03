@@ -146,4 +146,4 @@ Start with [CONTRIBUTING.md](CONTRIBUTING.md). Core changes use tiny offline cas
 
 ## Swiss processing performance
 
-[E5.2 Pipeline performance](documentation/5.2%20Pipeline%20performance.md) explains how the Swiss processing is kept fast, its tuning settings and how to rerun the benchmark.
+[E5.2 Pipeline performance](documentation/5.2%20Pipeline%20performance.md) explains how the Swiss processing is kept fast and its tuning settings.
