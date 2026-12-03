@@ -105,13 +105,20 @@ def _build_base_lookups(base_data: MatchingOutput | None, known_source_keys: set
             return
         osm_node_lookup[node_id] = node
 
+    duplicate_key_map = getattr(base_data, 'duplicate_key_map', {}) or {}
+    matched_rank_by_osm: dict[str, tuple[int, int, str]] = {}
     for match in getattr(base_data, 'matched', []):
         register_source_stop(match.source_node)
         register_osm_node(match.osm_node)
         source_key = _to_text(match.source_node.key)
         osm_node_id = _to_text(match.osm_node.node_id)
         if source_key in known_source_keys and osm_node_id is not None:
-            matched_osm_to_source_key[osm_node_id] = source_key
+            group = duplicate_key_map.get(source_key)
+            is_group_rep = not group or source_key == group[0]
+            rank = (0 if is_group_rep else 1, 0 if not getattr(match, 'propagated', False) else 1, source_key)
+            if osm_node_id not in matched_rank_by_osm or rank < matched_rank_by_osm[osm_node_id]:
+                matched_rank_by_osm[osm_node_id] = rank
+                matched_osm_to_source_key[osm_node_id] = source_key
 
     for source_node in getattr(base_data, 'unmatched_source', []):
         register_source_stop(source_node)

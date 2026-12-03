@@ -85,7 +85,7 @@ Rows refer to entities by key, never by position.
 
 ## Groups
 
-A **source duplicate group** has `side: "source"`, `kind: "duplicate"`, its representative `key`, and `members`: at least two distinct source keys of the same namespace. Groups never overlap.
+A **source duplicate group** has `side: "source"`, `kind: "duplicate"`, its representative `key`, and `members`: at least two distinct source keys of the same namespace, ordered with GTFS-active members first and then by key (`members[0] == key`). Groups never overlap.
 
 An **OSM stop unit** has `side: "osm"`, `stop_kind` (`single`, `pair` or `two_sided_stop`), `group_kind` (the grouping branch, for example `ptv2_pair_uic_ref`), `representative_node_id` and `members` of `{node_id, member_role}`. The roles are `single`; `pair_a` and `pair_b`; or `middle` and two `side`. Every OSM element belongs to exactly one stop unit; a disused element is always a `single` unit.
 
@@ -93,7 +93,7 @@ An **OSM stop unit** has `side: "osm"`, `stop_kind` (`single`, `pair` or `two_si
 
 Each problem has a stable `problem_id`, derived from its type and the sorted keys of the entities it affects; its `evidence` can change between runs without changing that identity. [E4.1](4.1%20Stop%20problems.md) explains every `problem_type` and its priorities.
 
-Each match row repeats the problems of that pair (type, priority and duplicate flags) in its `problems` field; the same problems appear in the `problems` section with their keys and evidence. Every unmatched source stop, and every unmatched OSM element that is neither effectively matched nor disused, has an `unmatched` problem; the other OSM elements have none. A duplicate stop with several matches has its `duplicates` problem on one of them only ([E4.1](4.1%20Stop%20problems.md#duplicate-problems)).
+Each match row repeats the problems of that pair (type, priority and duplicate flags) in its `problems` field; the same problems appear in the `problems` section with their keys and evidence. Every unmatched source stop except non-representative followers of a source duplicate group (`members[1:]`), and every unmatched OSM element that is neither effectively matched nor disused, has an `unmatched` problem; the other entities have none. Every member of a source duplicate group has one `duplicates` problem (on its closest match, or on the stop if unmatched), carrying `representative_source_key` and `group_spread_m` in `evidence`; when the same match is also chosen for an OSM duplicate, one P2 `duplicates` problem carries both flags ([E4.1](4.1%20Stop%20problems.md#duplicate-problems)).
 
 A problem's keys and `evidence` depend on the record it was found on. Every `evidence` holds the duplicate flags `has_source_duplicate` and `has_osm_duplicate`, and also:
 

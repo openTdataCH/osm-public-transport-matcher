@@ -99,11 +99,12 @@ def _sections(result):
     def group_rows():
         seen = set()
         for key, members in sorted(result.duplicate_key_map.items()):
-            identity = tuple(sorted(members))
+            identity = frozenset(members)
             if identity in seen:
                 continue
             seen.add(identity)
-            yield {"side": "source", "key": identity[0], "members": list(identity), "kind": "duplicate"}
+            ordered = list(members)
+            yield {"side": "source", "key": ordered[0], "members": ordered, "kind": "duplicate"}
         for unit in result.osm_stop_units:
             yield {"side": "osm", **_json_value(unit)}
         for node in disused:

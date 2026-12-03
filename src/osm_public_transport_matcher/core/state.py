@@ -37,8 +37,12 @@ class SourceState:
         self.matched_ids = set()
         self._dup_group_representative = {}
         self._dup_group_siblings = {}
+        def _order_key(member_key):
+            has_gtfs = bool(self._route_evidence_by_key.get(member_key, {}).get('gtfs'))
+            return (not has_gtfs, member_key)
+
         for group in input_groups.values():
-            group = sorted(set(group))
+            group = sorted(set(group), key=_order_key)
             if not all(key in self._records for key in group):
                 raise ValueError('Source group references an unknown key')
             if len({self._records[key].namespace for key in group}) > 1:
@@ -61,17 +65,40 @@ class SourceState:
     def get_route_evidence(self, key):
         return self._route_evidence_by_key.get(key, {'gtfs': []})
 
+    def get_group_route_evidence(self, key):
+        """Combined GTFS route evidence across every member of ``key``'s duplicate group."""
+        members = self.duplicate_key_map.get(key, [key])
+        if len(members) == 1:
+            return self.get_route_evidence(key)
+        combined = []
+        seen = set()
+        for member in members:
+            for item in self._route_evidence_by_key.get(member, {}).get('gtfs', ()):
+                identity = (item.get('route_id'), item.get('direction_id'), item.get('direction_name'))
+                if identity not in seen:
+                    seen.add(identity)
+                    combined.append(item)
+        return {'gtfs': combined}
+
     def get_unmatched_records(self):
         entities = []
         for key, node in self._records.items():
-            if key in self.matched_ids or key in self._dup_group_representative:
+            if key in self._dup_group_representative:
                 continue
-            siblings = [self._records[s] for s in self._dup_group_siblings.get(key, []) if s not in self.matched_ids]
-            entities.append(SourceEntity(node, siblings, 'source_duplicate' if siblings else None))
+            group = self.duplicate_key_map.get(key)
+            if group:
+                # Once any member is matched (e.g. tagged in Stage 1), the whole
+                # group leaves later stages; untagged followers expand at the end.
+                if any(member in self.matched_ids for member in group):
+                    continue
+                siblings = [self._records[s] for s in group[1:]]
+                entities.append(SourceEntity(node, siblings, 'source_duplicate'))
+            elif key not in self.matched_ids:
+                entities.append(SourceEntity(node))
         return entities
 
     def get_unmatched_nodes(self):
-        return [node for entity in self.get_unmatched_records() for node in entity.get_members()]
+        return [node for key, node in self._records.items() if key not in self.matched_ids]
 
     def get_by_key(self, key):
         return self._records.get(key)
@@ -166,6 +193,8 @@ class OsmState:
         self._two_sided_sides_by_rep: dict[str, tuple[str, str]] = {}
         # node_id → canonical stop-group keys named by the node's explicit stop identifiers
         self._node_identifier_groups: dict[str, frozenset[str]] = {}
+        # node_ids whose explicit stop identifiers span more than one platform
+        self._multi_platform_node_ids: frozenset[str] = frozenset()
 
         # Spatial indices
         self._cached_tree = None
@@ -175,7 +204,8 @@ class OsmState:
                      source_name_to_station_ref: dict[str, str] = None,
                      source_uic_nearest_osm_distances: dict[str, list[float]] = None,
                      policy: GroupingPolicy | None = None,
-                     node_identifier_groups: dict[str, frozenset[str]] | None = None) -> None:
+                     node_identifier_groups: dict[str, frozenset[str]] | None = None,
+                     multi_platform_node_ids: frozenset[str] | None = None) -> None:
         """Pre-group OSM pairs and two-sided stops before any predicate runs.
 
         Two-sided stop path (ptv2_two_sided_stop): UIC-scoped fixed-cardinality grouping with exactly
@@ -204,6 +234,7 @@ class OsmState:
             for node_id, keys in (node_identifier_groups or {}).items()
             if keys
         }
+        self._multi_platform_node_ids = frozenset(str(nid) for nid in (multi_platform_node_ids or ()))
         source_name_to_station_ref = source_name_to_station_ref or {}
         source_uic_nearest_osm_distances = source_uic_nearest_osm_distances or {}
 
@@ -334,6 +365,7 @@ class OsmState:
                 self.grouping_policy.strict_ratio,
                 require_uic_non_divergence=True,
                 node_identifier_groups=self._node_identifier_groups,
+                multi_platform_node_ids=self._multi_platform_node_ids,
             )
             relaxed_pairs = self._find_reciprocal_pairs(
                 platforms,
@@ -342,6 +374,7 @@ class OsmState:
                 self.grouping_policy.relaxed_ratio,
                 require_uic_non_divergence=True,
                 node_identifier_groups=self._node_identifier_groups,
+                multi_platform_node_ids=self._multi_platform_node_ids,
             )
 
             strict_pairs_by_uic = self._bucket_pairs_by_anchor(strict_pairs, source_name_to_station_ref)
@@ -453,6 +486,7 @@ class OsmState:
             0.0,
             require_uic_non_divergence=require_uic_non_divergence,
             node_identifier_groups=self._node_identifier_groups,
+            multi_platform_node_ids=self._multi_platform_node_ids,
         )
         if len(pairs) != source_count:
             return []
@@ -627,6 +661,7 @@ class OsmState:
             self.grouping_policy.strict_ratio,
             require_uic_non_divergence=require_uic_non_divergence,
             node_identifier_groups=self._node_identifier_groups,
+            multi_platform_node_ids=self._multi_platform_node_ids,
         )
         if strict_pairs:
             strict_grouped_ids = {node['node_id'] for pair in strict_pairs for node in pair}
@@ -645,6 +680,7 @@ class OsmState:
             self.grouping_policy.relaxed_ratio,
             require_uic_non_divergence=require_uic_non_divergence,
             node_identifier_groups=self._node_identifier_groups,
+            multi_platform_node_ids=self._multi_platform_node_ids,
         )
         if not relaxed_pairs:
             return []
@@ -692,13 +728,24 @@ class OsmState:
         left_id: str,
         right_id: str,
         node_identifier_groups: dict[str, frozenset[str]] | None,
+        multi_platform_node_ids: frozenset[str] | None = None,
     ) -> bool:
-        """Return True when both nodes carry disjoint non-empty stop identifier groups."""
+        """Return True when two nodes cannot form a pair because of explicit stop identifiers.
+
+        Blocks pairing when both carry different non-empty stop-identifier sets, or when
+        either carries explicit identifiers spanning multiple platforms while the other
+        does not carry the exact same set.
+        """
         if not node_identifier_groups:
             return False
-        left_groups = node_identifier_groups.get(str(left_id))
-        right_groups = node_identifier_groups.get(str(right_id))
-        return bool(left_groups and right_groups and left_groups.isdisjoint(right_groups))
+        left_str, right_str = str(left_id), str(right_id)
+        left_groups = node_identifier_groups.get(left_str)
+        right_groups = node_identifier_groups.get(right_str)
+        if left_groups and right_groups:
+            return left_groups != right_groups
+        if multi_platform_node_ids and (left_str in multi_platform_node_ids or right_str in multi_platform_node_ids):
+            return True
+        return False
 
     @staticmethod
     def _find_reciprocal_pairs(
@@ -706,12 +753,13 @@ class OsmState:
         max_distance: float, ratio_factor: float,
         require_uic_non_divergence: bool = False,
         node_identifier_groups: dict[str, frozenset[str]] | None = None,
+        multi_platform_node_ids: frozenset[str] | None = None,
     ) -> list[tuple[dict, dict]]:
         """Find reciprocal nearest-neighbour platform ↔ stop_position pairs.
 
         Returns list of (platform_entry, stop_position_entry) tuples.
         Applies a ratio test: skips pairing when d2/d1 < ratio_factor.
-        Skips candidate pairs whose explicit stop identifiers are disjoint.
+        Skips candidate pairs whose explicit stop identifiers conflict.
         Of two exactly equally close candidates, the one with the smaller node
         id counts as nearest, so the pairs never depend on the input order.
         """
@@ -731,7 +779,7 @@ class OsmState:
                     plat_uic = _station_reference(plat)
                     if sp_uic and plat_uic and sp_uic != plat_uic:
                         continue
-                if OsmState._identifiers_conflict(sp['node_id'], plat['node_id'], node_identifier_groups):
+                if OsmState._identifiers_conflict(sp['node_id'], plat['node_id'], node_identifier_groups, multi_platform_node_ids):
                     continue
                 d = haversine_distance(sp['lat'], sp['lon'], plat['lat'], plat['lon'])
                 if d is None:
@@ -760,7 +808,7 @@ class OsmState:
                     plat_uic = _station_reference(plat)
                     if sp_uic and plat_uic and sp_uic != plat_uic:
                         continue
-                if OsmState._identifiers_conflict(plat['node_id'], sp['node_id'], node_identifier_groups):
+                if OsmState._identifiers_conflict(plat['node_id'], sp['node_id'], node_identifier_groups, multi_platform_node_ids):
                     continue
                 d = haversine_distance(plat['lat'], plat['lon'], sp['lat'], sp['lon'])
                 if d is None:
@@ -876,6 +924,22 @@ class OsmState:
             return self._to_osm_node(self._all_nodes[representative])
         return group[1][0]
 
+    def pair_units(self) -> list[tuple[OsmNode, OsmNode]]:
+        """Every registered PTv2 pair as (representative, partner) OsmNodes, in deterministic order."""
+        pairs = []
+        for rep_id in sorted(self._group_siblings):
+            group_type, siblings = self._group_siblings[rep_id]
+            if group_type in PAIR_GROUP_KINDS and siblings:
+                pairs.append((self._to_osm_node(self._all_nodes[rep_id]), siblings[0]))
+        return pairs
+
+    def _pair_used(self, node_id: str) -> bool:
+        """Return True when ``node_id`` or its PTv2 pair partner is already matched."""
+        if node_id in self.used_ids:
+            return True
+        partner = self.pair_partner(node_id)
+        return partner is not None and partner.node_id in self.used_ids
+
     def mark_used(self, node_id: str):
         self.used_ids.add(node_id)
 
@@ -905,7 +969,7 @@ class OsmState:
         """Gets unmatched non-station entities for a given name (excludes siblings)."""
         return [
             self._wrap_entity(c) for c in self._name_index.get(name, [])
-            if c['node_id'] not in self.used_ids
+            if not self._pair_used(c['node_id'])
             and not self._is_sibling(c['node_id'])
             and not self._to_osm_node(c).is_station
         ]
@@ -923,7 +987,7 @@ class OsmState:
 
         result = defaultdict(list)
         for node_dict in self._all_nodes.values():
-            if node_dict['node_id'] in self.used_ids:
+            if self._pair_used(node_dict['node_id']):
                 continue
             if self._is_sibling(node_dict['node_id']):
                 continue
@@ -987,7 +1051,7 @@ class OsmState:
             matches = []
             for idx in indices_list[i]:
                 (n_lat, n_lon), node_dict = self._cached_nodes_list[idx]
-                if node_dict['node_id'] in self.used_ids:
+                if self._pair_used(node_dict['node_id']):
                     continue
                 if self._is_sibling(node_dict['node_id']):
                     continue

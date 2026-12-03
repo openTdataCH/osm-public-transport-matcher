@@ -50,6 +50,8 @@ def _compute_priority(record: MatchRecord, ctx: ProblemContext) -> Optional[int]
 def attributes_problem(ctx: ProblemContext, record: MatchRecord | SourceStop | OsmNode) -> list[ProblemResult]:
     if not isinstance(record, MatchRecord):
         return []
+    if record.match_type == 'source_duplicate_propagation':
+        return []
 
     priority = _compute_priority(record, ctx)
     if priority is None:

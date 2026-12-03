@@ -31,6 +31,12 @@
       0.0
     ],
     [
+      "ch:1:sloid:duplicate2",
+      "5",
+      "source_duplicate_propagation",
+      1.11195
+    ],
+    [
       "ch:1:sloid:duplicate1",
       "5",
       "osm_pair_propagation",
@@ -149,6 +155,12 @@
   "problems": [
     [
       "ch:1:sloid:duplicate1",
+      "4",
+      "duplicates",
+      2
+    ],
+    [
+      "ch:1:sloid:duplicate2",
       "4",
       "duplicates",
       2

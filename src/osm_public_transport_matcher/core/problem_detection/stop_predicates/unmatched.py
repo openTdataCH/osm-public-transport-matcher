@@ -56,8 +56,10 @@ def _osm_priority(ctx: ProblemContext, record: OsmNode) -> int:
 
 
 def unmatched_problem(ctx: ProblemContext, record: MatchRecord | SourceStop | OsmNode) -> list[ProblemResult]:
-    
     if isinstance(record, SourceStop):
+        group = ctx.duplicate_key_map.get(str(record.key))
+        if group and str(record.key) != group[0]:
+            return []
         return [ProblemResult(problem_type='unmatched', priority=_source_priority(ctx, record))]
     if isinstance(record, OsmNode):
         return [ProblemResult(problem_type='unmatched', priority=_osm_priority(ctx, record))]

@@ -69,17 +69,19 @@ def _predicates(profile):
 
 
 def _node_identifier_groups(source, osm, profile):
-    """Map each OSM node_id with explicit stop identifiers to the stop keys it names.
+    """Map each OSM node_id with explicit stop identifiers to the stop keys it names,
+    and identify nodes whose explicit identifiers span more than one platform.
 
-    Two nodes whose non-empty stop-key sets are disjoint explicitly name
-    different source stops — Stage 1 links each named stop by its own value
-    rather than propagating across them — so Stage 0 must not pair them.
+    Stage 0 must not pair two nodes with different non-empty stop-identifier sets,
+    nor pair a multi-platform-tagged node (e.g. an island platform or a copy-pasted
+    multi-platform tag) with an untagged partner.
     """
     if not profile.identifier_rules:
-        return {}
+        return {}, frozenset()
     source_stops = source.get_all_rows_as_dict().values()
     indexes = [IdentifierIndex(rule, source_stops) for rule in profile.identifier_rules]
     groups = {}
+    multi_platform = set()
     for node in osm.get_all_nodes():
         if node.is_station:
             continue
@@ -94,7 +96,13 @@ def _node_identifier_groups(source, osm, profile):
                 keys.add(f'{index.rule.namespace}:{value}')
         if keys:
             groups[node.node_id] = frozenset(keys)
-    return groups
+            one_platform = (
+                len(keys) == 1
+                or keys <= set(source.duplicate_key_map.get(next(iter(keys)), ()))
+            )
+            if not one_platform:
+                multi_platform.add(node.node_id)
+    return groups, frozenset(multi_platform)
 
 
 def _build_groups(source, osm, profile):
@@ -129,12 +137,14 @@ def _build_groups(source, osm, profile):
                 haversine_distance(node.lat, node.lon, osm_node['lat'], osm_node['lon'])
                 for osm_node in candidates
             ))
+    node_identifier_groups, multi_platform_node_ids = _node_identifier_groups(source, osm, profile)
     osm.build_groups(
         dict(counts),
         names,
         dict(distances),
         policy=profile.grouping,
-        node_identifier_groups=_node_identifier_groups(source, osm, profile),
+        node_identifier_groups=node_identifier_groups,
+        multi_platform_node_ids=multi_platform_node_ids,
     )
 
 
@@ -203,6 +213,16 @@ def _identifier_problems(profile, source_stops, nodes):
                                evidence=reading.evidence(rule))
 
 
+def _source_duplicate_evidence(ctx, source_key):
+    group = ctx.duplicate_key_map.get(str(source_key))
+    if not group:
+        return {}
+    return {
+        'representative_source_key': group[0],
+        'group_spread_m': ctx.source_group_spread_m.get(str(source_key), 0.0),
+    }
+
+
 def _detect(output, profile, route_state, identifier_links=(), identifier_unlinked=()):
     """Detect problems, then add the elements kept only for their identifier.
 
@@ -210,8 +230,7 @@ def _detect(output, profile, route_state, identifier_links=(), identifier_unlink
     links come from their own tags. An unlinked one is kept only when its
     identifier is reported, and is then an unmatched element like any other.
     """
-    ctx = ProblemContext.build(output)
-    ctx.profile = profile
+    ctx = ProblemContext.build(output, profile=profile)
     ctx.route_state = route_state
     output.duplicate_osm_group_map = ctx.duplicate_osm_group_map
     matched_osm = {record.osm_node.node_id for record in output.matched}
@@ -224,7 +243,10 @@ def _detect(output, profile, route_state, identifier_links=(), identifier_unlink
     for record in output.matched:
         record.evaluate_matched_problems(ctx, STOP_PROBLEM_PIPELINE)
         for result in record.problems:
-            p = _problem(result, [record.source_node.key], [record.osm_node.node_id], record.evidence)
+            evidence = dict(record.evidence)
+            if result.has_source_duplicate:
+                evidence.update(_source_duplicate_evidence(ctx, record.source_node.key))
+            p = _problem(result, [record.source_node.key], [record.osm_node.node_id], evidence)
             problems[p.problem_id] = p
     for node in output.unmatched_source:
         nearest = ctx.nearest_osm_distance(node.lat, node.lon)
@@ -232,7 +254,10 @@ def _detect(output, profile, route_state, identifier_links=(), identifier_unlink
             output.source_isolated_keys.append(node.key)
         for predicate in STOP_PROBLEM_PIPELINE:
             for result in predicate(ctx, node):
-                p = _problem(result, [node.key], evidence={'nearest_osm_distance_m': nearest})
+                evidence = {'nearest_osm_distance_m': nearest}
+                if result.has_source_duplicate:
+                    evidence.update(_source_duplicate_evidence(ctx, node.key))
+                p = _problem(result, [node.key], evidence=evidence)
                 problems[p.problem_id] = p
     for node in output.unmatched_osm:
         nearest = ctx.nearest_source_distance(node.lat, node.lon)

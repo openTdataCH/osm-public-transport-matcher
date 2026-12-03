@@ -1106,7 +1106,7 @@ class TestSymmetricReferencePropagation:
                 assert output.unmatched_source == []
                 assert output.unmatched_osm == []
 
-    def test_reference_one_osm_does_not_steal_already_used_pair_partner(self):
+    def test_reference_one_osm_skips_pair_whose_partner_is_already_used(self):
         ctx = _build_ctx(
             [
                 _source_row('s1', '8510004', '', 'Stop', 46.48900, 6.73000),
@@ -1123,11 +1123,10 @@ class TestSymmetricReferencePropagation:
 
         ReferencePredicate().run(ctx)
 
-        assert [(r.source_node.source_id, r.osm_node.node_id, r.match_type) for r in ctx.all_matches] == [
-            ('s1', 'rep', 'uic_reference_one_osm'),
-            ('s2', 'rep', 'uic_reference_one_osm'),
-        ]
-        assert ctx.osm.is_used('rep') is True
+        # Once either member of a PTv2 pair is used (e.g. matched in Stage 1), the pair
+        # leaves later rules so _expand_osm_pairs() keeps both halves consistent.
+        assert ctx.all_matches == []
+        assert ctx.osm.is_used('rep') is False
 
     def test_reference_one_osm_does_not_propagate_or_lock_two_sided_stop_members(self):
         ctx = _build_ctx(

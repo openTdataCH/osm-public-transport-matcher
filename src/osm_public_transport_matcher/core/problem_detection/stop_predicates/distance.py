@@ -26,6 +26,8 @@ from osm_public_transport_matcher.core.models import MatchRecord, SourceStop, Os
 def distance_problem(ctx: ProblemContext, record: MatchRecord | SourceStop | OsmNode) -> list[ProblemResult]:
     if not isinstance(record, MatchRecord):
         return []
+    if record.match_type == 'source_duplicate_propagation':
+        return []
 
     if record.distance_m is None:
         return []

@@ -104,21 +104,26 @@ def duplicate_reports(output):
                   for problem in output.problems if problem.problem_type == 'duplicates')
 
 
-def test_a_source_duplicate_matched_to_a_pair_is_reported_once_on_the_match_a_rule_made():
+def test_a_source_duplicate_matched_to_a_pair_completes_the_pair_and_reports_every_member():
     a, b = swiss_stop('a', 8., 'A'), swiss_stop('b', 8.00001, 'A')
     source = SourceState([a, b], {a.key: [a.key, b.key], b.key: [a.key, b.key]})
     osm = [OsmNode('1', 47., 8.0001, uic_ref='850001', local_ref='A', public_transport='platform'),
            OsmNode('2', 47., 8., uic_ref='850001', local_ref='A', public_transport='stop_position')]
     output = match(source, osm, SWITZERLAND)
     rules = {(row.source_node.key, row.osm_node.node_id): row.match_type for row in output.matched}
-    assert rules[a.key, '2'] == 'osm_pair_propagation' and rules[b.key, '1'] == 'source_duplicate_propagation'
-    # The partner is closer, and b has no match of its own: one report, on the match a rule made.
-    assert duplicate_reports(output) == [(a.key, '1', 2)]
+    assert rules == {
+        (a.key, '1'): 'uic_reference_one_osm',
+        (a.key, '2'): 'osm_pair_propagation',
+        (b.key, '1'): 'source_duplicate_propagation',
+        (b.key, '2'): 'source_duplicate_propagation',
+    }
+    # Both members get one D: representative on its rule-made match, follower on its closest match ('2').
+    assert duplicate_reports(output) == [(a.key, '1', 2), (b.key, '2', 2)]
     assert [[p.problem_type for p in row.problems] for row in output.matched
             if (row.source_node.key, row.osm_node.node_id) == (a.key, '2')] == [[]]
 
 
-def test_an_osm_duplicate_matched_by_two_source_duplicates_is_reported_once():
+def test_an_osm_duplicate_matched_by_two_source_duplicates_merges_flags_at_p2():
     a, b = swiss_stop('a', 8., 'A'), swiss_stop('b', 8.00001, 'A')
     source = SourceState([a, b], {a.key: [a.key, b.key], b.key: [a.key, b.key]})
     osm = [OsmNode('1', 47., 8., uic_ref='850001', local_ref='A', public_transport='platform'),
@@ -126,11 +131,60 @@ def test_an_osm_duplicate_matched_by_two_source_duplicates_is_reported_once():
     output = match(source, osm, SWITZERLAND)
     matched = {(row.source_node.key, row.osm_node.node_id): row.match_type for row in output.matched}
     assert matched[b.key, '1'] == 'source_duplicate_propagation'
-    reports = duplicate_reports(output)
-    # Element 1 once, on the match a rule made; a match with an OSM duplicate never reports the source stop.
-    assert [report for report in reports if report[1] == '1'] == [(a.key, '1', 3)]
-    assert all(priority == 3 for _, _, priority in reports)
-    assert sorted(node for _, node, _ in reports) == ['1', '2']
+    # Element 1 and representative a share one merged P2 D with both flags;
+    # element 2 (also matched via uic_reference_one_source) carries its P3 OSM D; follower b gets its P2 D on '1'.
+    assert duplicate_reports(output) == [(a.key, '1', 2), (a.key, '2', 3), (b.key, '1', 2)]
+    merged = [p for p in output.problems if p.problem_type == 'duplicates' and p.source_keys == (a.key,) and p.osm_ids == ('1',)]
+    assert len(merged) == 1
+    assert merged[0].evidence['has_source_duplicate'] is True
+    assert merged[0].evidence['has_osm_duplicate'] is True
+    assert merged[0].evidence['representative_source_key'] == a.key
+    assert 'group_spread_m' in merged[0].evidence
+
+
+def test_gtfs_active_member_becomes_duplicate_representative_and_stage5_unions_lines():
+    inactive = swiss_stop('a_inactive', 8.002, 'A')
+    active = swiss_stop('z_active', 8.0, 'A')
+    route_ev = {active.key: {'gtfs': [{'route_id': 'r1', 'route_name_short': '1', 'direction_id': '0', 'direction_name': 'North'}]}}
+    source = SourceState([inactive, active], {inactive.key: [inactive.key, active.key]}, route_evidence_by_key=route_ev)
+    assert source.duplicate_key_map[active.key] == [active.key, inactive.key]
+    osm = [OsmNode('1', 47., 8.0, uic_ref='850001', local_ref='A')]
+    output = match(source, osm, SWITZERLAND)
+    rules = {(row.source_node.key, row.osm_node.node_id): row.match_type for row in output.matched}
+    assert rules == {
+        (active.key, '1'): 'uic_reference_one_osm',
+        (inactive.key, '1'): 'source_duplicate_propagation',
+    }
+    # Inactive follower far away (150m+) does not emit distance problem; its D carries group_spread_m.
+    assert not any(p.problem_type == 'distance' and p.source_keys == (inactive.key,) for p in output.problems)
+    dup_probs = [p for p in output.problems if p.problem_type == 'duplicates' and p.source_keys == (inactive.key,)]
+    assert len(dup_probs) == 1 and dup_probs[0].evidence['group_spread_m'] > 100
+
+
+def test_osm_elements_with_distinct_explicit_sloids_are_not_osm_duplicates():
+    a = SourceStop('atlas', 'ch:1:sloid:1:0:1', 47., 8., name='Stop', platform_code='A', station_ref='850001',
+                   references=(Reference('sloid', 'ch:1:sloid:1:0:1', 'stop'), Reference('uic', '850001', 'station')))
+    b = SourceStop('atlas', 'ch:1:sloid:1:0:2', 47., 8.0001, name='Stop', platform_code='A', station_ref='850001',
+                   references=(Reference('sloid', 'ch:1:sloid:1:0:2', 'stop'), Reference('uic', '850001', 'station')))
+    source = SourceState([a, b], {a.key: [a.key, b.key]})
+    osm = [
+        OsmNode('1', 47., 8., uic_ref='850001', local_ref='A', public_transport='stop_position',
+                tags={'ref:sloid': a.source_id}),
+        OsmNode('2', 47., 8.0001, uic_ref='850001', local_ref='A', public_transport='stop_position',
+                tags={'ref:sloid': b.source_id}),
+    ]
+    output = match(source, osm, SWITZERLAND)
+    assert output.duplicate_osm_group_map == {}
+    assert all(not p.evidence.get('has_osm_duplicate') for p in output.problems if p.problem_type == 'duplicates')
+
+
+def test_unmatched_duplicate_group_reports_one_unmatched_problem_on_representative():
+    a, b = swiss_stop('a', 8., 'A'), swiss_stop('b', 8.00001, 'A')
+    source = SourceState([a, b], {a.key: [a.key, b.key], b.key: [a.key, b.key]})
+    output = match(source, [], SWITZERLAND)
+    unmatched_probs = [p for p in output.problems if p.problem_type == 'unmatched']
+    assert [p.source_keys for p in unmatched_probs] == [(a.key,)]
+    assert duplicate_reports(output) == [(a.key, '', 2), (b.key, '', 2)]
 
 
 def test_unmatched_duplicates_are_reported_on_the_stop_itself():

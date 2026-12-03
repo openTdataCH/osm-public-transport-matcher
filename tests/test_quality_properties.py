@@ -18,6 +18,7 @@ from osm_public_transport_matcher.profiles import SWITZERLAND
 from osm_public_transport_matcher.results import InvalidResult, validate_bundle, validate_output
 from osm_public_transport_matcher.results.bundle import SECTIONS, _json_value, _sections
 from osm_public_transport_matcher.results.validation import validate_records
+from tests.invariants import check_duplicate_and_pair_invariants, check_duplicate_problem_invariants
 
 NAMESPACE = st.text(min_size=1, max_size=20).filter(lambda text: ":" not in text)
 SOURCE_ID = st.text(min_size=1, max_size=20)
@@ -127,7 +128,7 @@ def test_matching_classifies_every_entity_once_and_links_one_to_one(profile, sce
     # link is then one-to-one, except at stations where the reference shortcut links
     # the only element to every stop (one_osm) or the only stop to every element (one_source).
     def stop_of(key):
-        return min(result.duplicate_key_map.get(key, [key]))
+        return result.duplicate_key_map.get(key, [key])[0]
     element_of = {member.node_id: unit.representative_node_id if unit.stop_kind == "pair" else member.node_id
                   for unit in result.osm_stop_units for member in unit.members}
     stops_by_element, elements_by_stop = defaultdict(set), defaultdict(set)
@@ -233,3 +234,238 @@ def test_wire_coordinate_domain_includes_endpoints_but_not_adjacent_values(secti
     records[section][0][coordinate] = math.nextafter(endpoint, math.copysign(math.inf, endpoint))
     with pytest.raises(InvalidResult, match="coordinates"):
         validate_records(records)
+
+
+def _swiss_dup_stop(sloid, lat, lon, uic="8503009", code="A", name="Station"):
+    return SourceStop(
+        "atlas", sloid, lat, lon, name=name, platform_code=code, station_ref=uic,
+        references=(Reference("sloid", sloid, "stop"), Reference("uic", uic, "station")),
+    )
+
+
+def _gtfs_line(route_id="line_1"):
+    return {"gtfs": [{"route_id": route_id, "route_name_short": "1", "direction_id": "0", "direction_name": "North"}]}
+
+
+@st.composite
+def duplicate_group_scenarios(draw):
+    """Swiss duplicate groups across pair, one-source and mixed layouts with ref:sloid tags and GTFS lines."""
+    layout = draw(st.sampled_from(["group_on_pair", "group_one_source", "two_elements"]))
+    group_size = draw(st.integers(2, 3))
+    lat, lon = 47.37, 8.54
+    sloids = [f"ch:1:sloid:9000:0:{i + 1}" for i in range(group_size)]
+    stops = [
+        _swiss_dup_stop(sloid, lat + draw(st.integers(-1, 1)) / 10000, lon + draw(st.integers(-1, 1)) / 10000)
+        for sloid in sloids
+    ]
+    duplicates = {stops[0].key: [stop.key for stop in stops]}
+
+    gtfs_count = draw(st.integers(0, min(2, group_size)))
+    gtfs_indices = draw(st.sets(st.sampled_from(range(group_size)), min_size=gtfs_count, max_size=gtfs_count))
+    route_evidence = {stops[i].key: _gtfs_line(f"line_{i}") for i in sorted(gtfs_indices)}
+
+    tag_pattern = draw(st.sampled_from(["none", "one", "split", "multi_on_one", "far", "overlap_pair"]))
+    base_tags = [{} for _ in range(2)]
+    if tag_pattern == "one":
+        who = draw(st.integers(0, group_size - 1))
+        where = draw(st.sampled_from([0, 1, 2]))
+        if where in (0, 2):
+            base_tags[0]["ref:sloid"] = sloids[who]
+        if where in (1, 2):
+            base_tags[1]["ref:sloid"] = sloids[who]
+    elif tag_pattern == "split":
+        base_tags[0]["ref:sloid"] = sloids[0]
+        base_tags[1]["ref:sloid"] = sloids[1]
+    elif tag_pattern == "multi_on_one":
+        base_tags[0]["ref:sloid"] = f"{sloids[0]};{sloids[1]}"
+    elif tag_pattern == "far":
+        base_tags[0]["ref:sloid"] = sloids[0]
+    elif tag_pattern == "overlap_pair":
+        base_tags[0]["ref:sloid"] = sloids[0]
+        base_tags[1]["ref:sloid"] = f"{sloids[0]};{sloids[1]}"
+
+    far_offset = 0.01 if tag_pattern == "far" else 0.0  # ~1.1 km (> long_distance)
+    if layout == "group_on_pair":
+        nodes = [
+            OsmNode("100", lat + far_offset, lon, uic_ref="8503009", local_ref="A",
+                    public_transport="platform", tags=base_tags[0]),
+            OsmNode("101", lat + far_offset, lon + 0.00005, uic_ref="8503009", local_ref="A",
+                    public_transport="stop_position", tags=base_tags[1]),
+        ]
+    elif layout == "group_one_source":
+        nodes = [
+            OsmNode("100", lat + far_offset, lon, uic_ref="8503009", local_ref="A",
+                    public_transport="platform", tags=base_tags[0]),
+            OsmNode("101", lat + far_offset + 0.0003, lon, uic_ref="8503009", local_ref="A",
+                    public_transport="platform", tags=base_tags[1]),
+        ]
+    else:
+        nodes = [
+            OsmNode("100", lat + far_offset, lon, uic_ref="8503009", local_ref="A",
+                    public_transport="platform", tags=base_tags[0]),
+            OsmNode("101", lat + 0.0002, lon + 0.0002, uic_ref="8503009", local_ref="B",
+                    public_transport="platform", tags=base_tags[1]),
+        ]
+        # Add a second station stop so one_source does not trigger here.
+        stops.append(_swiss_dup_stop("ch:1:sloid:9000:0:99", lat + 0.0002, lon + 0.0002, code="B"))
+
+    return stops, nodes, duplicates, route_evidence, layout, tag_pattern, gtfs_count
+
+
+def _pinned_duplicate_scenarios():
+    """Explicit Swiss shapes: Trap 8, missing 4th corner, one-source copy, Lyss-style split, overlap pair."""
+    a, b = _swiss_dup_stop("ch:1:sloid:77003:0:2", 47.0, 8.0), _swiss_dup_stop("ch:1:sloid:77003:0:3", 47.0, 8.00001)
+    dup = {a.key: [a.key, b.key]}
+    return [
+        # Missing 4th corner: untagged group on an OSM pair, GTFS on second member.
+        ([a, b], [
+            OsmNode("1", 47.0, 8.0, uic_ref="8503009", local_ref="A", public_transport="platform"),
+            OsmNode("2", 47.0, 8.00004, uic_ref="8503009", local_ref="A", public_transport="stop_position"),
+        ], dup, {b.key: _gtfs_line()}, "group_on_pair", "none", 1),
+        # Trap 8: two OSM elements both carry first member's SLOID; second member is untagged.
+        ([a, b], [
+            OsmNode("1", 47.0, 8.0, uic_ref="8503009", local_ref="A", public_transport="platform",
+                    tags={"ref:sloid": a.source_id}),
+            OsmNode("2", 47.0, 8.00004, uic_ref="8503009", local_ref="A", public_transport="stop_position",
+                    tags={"ref:sloid": a.source_id}),
+        ], dup, {a.key: _gtfs_line()}, "group_on_pair", "one", 1),
+        # Stage 3 uic_reference_one_source copy: one group, two separate OSM elements.
+        ([a, b], [
+            OsmNode("1", 47.0, 8.0, uic_ref="8503009", local_ref="A", public_transport="platform"),
+            OsmNode("2", 47.0003, 8.0, uic_ref="8503009", local_ref="A", public_transport="platform"),
+        ], dup, {a.key: _gtfs_line()}, "group_one_source", "none", 1),
+        # Lyss-style split: each member tagged on its own element.
+        ([a, b], [
+            OsmNode("1", 47.0, 8.0, uic_ref="8503009", local_ref="A", public_transport="stop_position",
+                    tags={"ref:sloid": a.source_id}),
+            OsmNode("2", 47.0001, 8.0, uic_ref="8503009", local_ref="A", public_transport="stop_position",
+                    tags={"ref:sloid": b.source_id}),
+        ], dup, {a.key: _gtfs_line()}, "group_one_source", "split", 1),
+        # Overlap pair: one node has A, nearby stop_position has A;B.
+        ([a, b], [
+            OsmNode("1", 47.0, 8.0, uic_ref="8503009", local_ref="A", public_transport="platform",
+                    tags={"ref:sloid": a.source_id}),
+            OsmNode("2", 47.0, 8.00004, uic_ref="8503009", local_ref="A", public_transport="stop_position",
+                    tags={"ref:sloid": f"{a.source_id};{b.source_id}"}),
+        ], dup, {a.key: _gtfs_line()}, "group_on_pair", "overlap_pair", 1),
+    ]
+
+
+@pytest.mark.parametrize("pinned", _pinned_duplicate_scenarios(),
+                         ids=["missing_4th_corner", "trap_8", "one_source_copy", "lyss_split", "overlap_pair"])
+def test_pinned_swiss_duplicate_shapes_satisfy_invariants(pinned):
+    stops, nodes, duplicates, route_evidence, *_ = pinned
+    result = match(SourceState(stops, duplicate_key_map=duplicates, route_evidence_by_key=route_evidence), nodes, SWITZERLAND)
+    validate_output(result)
+    records = _wire_records(result)
+    assert check_duplicate_and_pair_invariants(records, SWITZERLAND) == []
+    assert check_duplicate_problem_invariants(records) == []
+
+
+@settings(max_examples=200, deadline=None, derandomize=True)
+@given(scenario=duplicate_group_scenarios())
+def test_duplicate_group_and_problem_invariants(scenario):
+    stops, nodes, duplicates, route_evidence, layout, tag_pattern, gtfs_count = scenario
+    event(f"layout={layout}")
+    event(f"tag_pattern={tag_pattern}")
+    event(f"gtfs_count={gtfs_count}")
+    result = match(SourceState(stops, duplicate_key_map=duplicates, route_evidence_by_key=route_evidence), nodes, SWITZERLAND)
+    validate_output(result)
+    records = _wire_records(result)
+    assert check_duplicate_and_pair_invariants(records, SWITZERLAND) == []
+    assert check_duplicate_problem_invariants(records) == []
+
+
+@settings(max_examples=100, deadline=None, derandomize=True)
+@given(data=st.data(), scenario=duplicate_group_scenarios())
+def test_duplicate_group_scenarios_are_permutation_invariant(data, scenario):
+    stops, nodes, duplicates, route_evidence, *_ = scenario
+    perm_stops = data.draw(st.permutations(stops))
+    perm_nodes = data.draw(st.permutations(nodes))
+    baseline = match(SourceState(stops, duplicate_key_map=duplicates, route_evidence_by_key=route_evidence), nodes, SWITZERLAND)
+    shuffled = match(SourceState(perm_stops, duplicate_key_map=duplicates, route_evidence_by_key=route_evidence), perm_nodes, SWITZERLAND)
+    assert _canonical_match_view(shuffled) == _canonical_match_view(baseline)
+
+
+def test_exhaustive_two_member_group_on_pair():
+    """Check every tagging and GTFS combination for a 2-member duplicate group on a 2-element OSM pair."""
+    s1 = _swiss_dup_stop("ch:1:sloid:8000:0:1", 47.0, 8.0)
+    s2 = _swiss_dup_stop("ch:1:sloid:8000:0:2", 47.0, 8.00001)
+    dup = {s1.key: [s1.key, s2.key]}
+    tag_options = [None, s1.source_id, s2.source_id, f"{s1.source_id};{s2.source_id}"]
+    gtfs_options = [{}, {s1.key: _gtfs_line()}, {s2.key: _gtfs_line()}, {s1.key: _gtfs_line(), s2.key: _gtfs_line()}]
+
+    for tag_a, tag_b, far, route_evidence in itertools.product(tag_options, tag_options, (False, True), gtfs_options):
+        offset = 0.01 if far else 0.0
+        nodes = [
+            OsmNode("1", 47.0 + offset, 8.0, uic_ref="8503009", local_ref="A", public_transport="platform",
+                    tags={"ref:sloid": tag_a} if tag_a else {}),
+            OsmNode("2", 47.0 + offset, 8.00004, uic_ref="8503009", local_ref="A", public_transport="stop_position",
+                    tags={"ref:sloid": tag_b} if tag_b else {}),
+        ]
+        result = match(SourceState([s1, s2], duplicate_key_map=dup, route_evidence_by_key=route_evidence), nodes, SWITZERLAND)
+        validate_output(result)
+        records = _wire_records(result)
+        assert check_duplicate_and_pair_invariants(records, SWITZERLAND) == [], (tag_a, tag_b, far, route_evidence)
+        assert check_duplicate_problem_invariants(records) == [], (tag_a, tag_b, far, route_evidence)
+
+
+@st.composite
+def osm_pair_identifier_scenarios(draw):
+    """PTv2 and tram pairs combined with multi-platform, station-prefix, far, malformed, and split ref:sloid tags."""
+    lat, lon = 47.37, 8.54
+    s_a1 = _swiss_dup_stop("ch:1:sloid:9500:0:1", lat, lon, uic="8509500", code="A")
+    s_a2 = _swiss_dup_stop("ch:1:sloid:9500:0:2", lat, lon + 0.00001, uic="8509500", code="A")
+    s_b = _swiss_dup_stop("ch:1:sloid:9500:0:3", lat + 0.0002, lon, uic="8509500", code="B")
+    stops = [s_a1, s_a2, s_b] if draw(st.booleans()) else [s_a1, s_b]
+    duplicates = {s_a1.key: [s_a1.key, s_a2.key]} if len(stops) == 3 else {}
+
+    tag_choices = [
+        None,
+        s_a1.source_id,
+        s_b.source_id,
+        f"{s_a1.source_id};{s_a2.source_id}" if len(stops) == 3 else s_a1.source_id,
+        f"{s_a1.source_id};{s_b.source_id}",      # multi-platform (Croix/Lutry or island platform)
+        "ch:1:sloid:9500",                         # station prefix
+        "8509500",                                 # malformed (UIC in ref:sloid)
+        "ch:1:sloid:9500:0:999",                   # unknown
+    ]
+    tag_1 = draw(st.sampled_from(tag_choices))
+    tag_2 = draw(st.sampled_from(tag_choices))
+    kind = draw(st.sampled_from(["ptv2", "tram"]))
+    boundary_far = draw(st.booleans())
+    dlat = 0.0013 if boundary_far else 0.0
+    if kind == "ptv2":
+        nodes = [
+            OsmNode("200", lat + dlat, lon, uic_ref="8509500", local_ref="A", public_transport="platform",
+                    tags={"ref:sloid": tag_1} if tag_1 else {}),
+            OsmNode("201", lat + dlat + 0.00008, lon, uic_ref="8509500", local_ref="A", public_transport="stop_position",
+                    tags={"ref:sloid": tag_2} if tag_2 else {}),
+        ]
+    else:
+        nodes = [
+            OsmNode("200", lat + dlat, lon, uic_ref="8509500", railway="tram_stop", public_transport="stop_position",
+                    tags={"ref:sloid": tag_1} if tag_1 else {}),
+            OsmNode("201", lat + dlat + 0.00005, lon, uic_ref="8509500", public_transport="stop_position",
+                    tags={"ref:sloid": tag_2} if tag_2 else {}),
+        ]
+    return stops, nodes, duplicates, kind
+
+
+@settings(max_examples=200, deadline=None, derandomize=True)
+@given(data=st.data(), scenario=osm_pair_identifier_scenarios())
+def test_osm_pair_consistency_invariant_and_permutation_invariance(data, scenario):
+    stops, nodes, duplicates, kind = scenario
+    event(f"pair_kind={kind}")
+    baseline = match(SourceState(stops, duplicate_key_map=duplicates), nodes, SWITZERLAND)
+    validate_output(baseline)
+    records = _wire_records(baseline)
+    assert check_duplicate_and_pair_invariants(records, SWITZERLAND) == []
+    assert check_duplicate_problem_invariants(records) == []
+
+    perm_stops = data.draw(st.permutations(stops))
+    perm_nodes = data.draw(st.permutations(nodes))
+    shuffled = match(SourceState(perm_stops, duplicate_key_map=duplicates), perm_nodes, SWITZERLAND)
+    assert _canonical_match_view(shuffled) == _canonical_match_view(baseline)
+
+

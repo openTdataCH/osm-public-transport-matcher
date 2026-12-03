@@ -186,9 +186,14 @@ def test_a_duplicate_stop_named_by_two_elements_is_reported_once_on_the_closest_
     output = match(atlas_state([first, second]), elements, SWITZERLAND)
     assert {(source, node) for source, node, kind in links(output) if kind == 'sloid_identifier'} == {
         (first.source_id, 'far'), (first.source_id, 'near')}
-    # second has only a propagated match, so it is not reported.
-    assert [(problem.source_keys, problem.osm_ids, problem.priority) for problem in output.problems
-            if problem.problem_type == 'duplicates'] == [((first.key,), ('near',), 2)]
+    assert {(source, node) for source, node, kind in links(output) if kind == 'source_duplicate_propagation'} == {
+        (second.source_id, 'far'), (second.source_id, 'near')}
+    # Both members are reported once, each on its closest match.
+    assert sorted((problem.source_keys, problem.osm_ids, problem.priority) for problem in output.problems
+                  if problem.problem_type == 'duplicates') == [
+        ((first.key,), ('near',), 2),
+        ((second.key,), ('near',), 2),
+    ]
 
 
 def test_parser_and_query_keep_ways_that_carry_a_stop_identifier(tmp_path):
@@ -287,3 +292,50 @@ def test_stage0_does_not_pair_distinct_sloids_even_when_sharing_platform_code():
         (first.source_id, 't1', 'sloid_identifier'),
         (second.source_id, 'b1', 'sloid_identifier'),
     }
+
+
+def test_stage0_does_not_pair_multi_platform_sloid_with_untagged_partner():
+    # Croix/Lutry & island-platform pattern: a platform carrying SLOIDs from different
+    # platforms (B and C) sits next to an untagged stop_position. Stage 0 keeps them as
+    # separate single units so the OSM pair consistency invariant has no exceptions.
+    plat_b = atlas('ch:1:sloid:79260:0:2971', 47.0, 8.0, code='B', uic='8579260')
+    plat_c1 = atlas('ch:1:sloid:79260:0:182', 47.0001, 8.0, code='C', uic='8579260')
+    plat_c2 = atlas('ch:1:sloid:79260:0:186', 47.0001, 8.00001, code='C', uic='8579260')
+    elements = [
+        osm('13410417844', 47.0, 8.0, public_transport='platform', local_ref='B', uic_ref='8579260',
+            ref__sloid=f'{plat_c2.source_id};{plat_b.source_id};{plat_c1.source_id}'),
+        osm('13410417843', 47.0, 8.00004, public_transport='stop_position', uic_ref='8579260'),
+    ]
+    output = match(atlas_state([plat_b, plat_c1, plat_c2]), elements, SWITZERLAND)
+    assert all(unit.stop_kind == 'single' for unit in output.osm_stop_units)
+    assert {node for _, node, _ in links(output)} == {'13410417844'}
+
+
+def test_pair_partner_with_station_prefix_sloid_still_follows_tagged_platform():
+    stop = atlas('ch:1:sloid:7000:4:7', 47.0, 8.0, code='7', uic='8507000')
+    elements = [
+        osm('p', 47.0, 8.0, public_transport='platform', uic_ref='8507000', ref__sloid=stop.source_id),
+        osm('sp', 47.0, 8.00004, public_transport='stop_position', uic_ref='8507000', ref__sloid='ch:1:sloid:7000'),
+    ]
+    output = match([stop], elements, SWITZERLAND)
+    assert {unit.stop_kind for unit in output.osm_stop_units} == {'pair'}
+    assert links(output) == {
+        (stop.source_id, 'p', 'sloid_identifier'),
+        (stop.source_id, 'sp', 'osm_pair_propagation'),
+    }
+
+
+def test_pair_partner_with_far_same_sloid_still_follows_in_range_platform():
+    # Platform is ~145 m from stop (in range); stop_position is ~155 m away (far > 150 m) with same ref:sloid.
+    stop = atlas('ch:1:sloid:7001:0:1', 47.0, 8.0, code='A', uic='8507001')
+    elements = [
+        osm('p', 47.0013, 8.0, public_transport='platform', uic_ref='8507001', ref__sloid=stop.source_id),
+        osm('sp', 47.00138, 8.0, public_transport='stop_position', uic_ref='8507001', ref__sloid=stop.source_id),
+    ]
+    output = match([stop], elements, SWITZERLAND)
+    assert {unit.stop_kind for unit in output.osm_stop_units} == {'pair'}
+    assert links(output) == {
+        (stop.source_id, 'p', 'sloid_identifier'),
+        (stop.source_id, 'sp', 'osm_pair_propagation'),
+    }
+    assert identifier_problems(output) == {(('sp',), 1)}

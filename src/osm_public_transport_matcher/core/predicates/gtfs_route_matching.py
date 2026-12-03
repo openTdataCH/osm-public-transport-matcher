@@ -114,7 +114,7 @@ class GtfsRoutePredicate(BasePredicate):
             if not key:
                 continue
 
-            source_route_evidence = ctx.source.get_route_evidence(key)
+            source_route_evidence = ctx.source.get_group_route_evidence(key)
             if not source_route_evidence['gtfs']:
                 continue
 

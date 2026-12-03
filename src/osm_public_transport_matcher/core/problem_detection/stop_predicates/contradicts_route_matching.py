@@ -14,8 +14,10 @@ def contradicts_route_matching_problem(
 ) -> list[ProblemResult]:
     if not isinstance(record, MatchRecord):
         return []
+    if record.match_type == 'source_duplicate_propagation':
+        return []
 
-    source_route_evidence = ctx.source_route_evidence_by_key.get(str(record.source_node.key), {'gtfs': []})
+    source_route_evidence = ctx.get_covered_route_evidence(str(record.source_node.key))
     osm_node_routes = ctx.osm_node_routes.get(str(record.osm_node.node_id), [])
     osm_direction_names = ctx.osm_name_dirs.get(str(record.osm_node.node_id), set())
 

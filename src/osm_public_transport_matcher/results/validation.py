@@ -138,7 +138,7 @@ def validate_records(records):
     _require(matched_source | unmatched['source'] == set(source), 'Source match coverage is incomplete')
     _require(matched_osm | unmatched['osm'] == set(osm), 'OSM match coverage is incomplete')
     _require(disused == retired, 'Disused status disagrees with lifecycle tags')
-    grouped_source, grouped_osm, valid_effective = set(), set(), set()
+    grouped_source, source_group_followers, grouped_osm, valid_effective = set(), set(), set(), set()
     matched_osm_ids = {osm[key] for key in matched_osm}
     for row in records['groups']:
         if row.get('side') == 'source':
@@ -148,6 +148,7 @@ def validate_records(records):
             _require(len({source[key] for key in members}) == 1, 'Source group crosses dataset namespaces')
             _require(not grouped_source.intersection(members), 'Overlapping source groups')
             grouped_source.update(members)
+            source_group_followers.update(members[1:])
         elif row.get('side') == 'osm':
             members = row.get('members', [])
             member_ids = [member.get('node_id') for member in members]
@@ -182,7 +183,7 @@ def validate_records(records):
         if row['problem_type'] == 'disused':
             _require(not left and set(right) <= disused, 'Disused problem references an active element')
     _require(expected_match_problems <= actual_match_problems, 'Matched problem is absent from complete detection results')
-    _require(source_unmatched_problems == unmatched['source'], 'Source unmatched detection coverage is incomplete')
+    _require(source_unmatched_problems == unmatched['source'] - source_group_followers, 'Source unmatched detection coverage is incomplete')
     _require(osm_unmatched_problems == {osm[key] for key in unmatched['osm']} - effective - disused, 'OSM unmatched detection coverage is incomplete')
     for section in ('routes', 'extensions'):
         values = {}
