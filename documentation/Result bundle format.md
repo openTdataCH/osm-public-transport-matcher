@@ -93,9 +93,9 @@ An **OSM stop unit** has `side: "osm"`, `stop_kind` (`single`, `pair` or `two_si
 
 Each problem has a stable `problem_id`, derived from its type and the sorted keys of the entities it affects; its `evidence` can change between runs without changing that identity. [E4.1](4.1%20Stop%20problems.md) explains every `problem_type` and its priorities.
 
-Each match row repeats the problems of that pair (type, priority and duplicate flags) in its `problems` field; the same problems appear in the `problems` section with their keys and evidence. Every unmatched source stop except non-representative followers of a source duplicate group (`members[1:]`), and every unmatched OSM element that is neither effectively matched nor disused, has an `unmatched` problem; the other entities have none. Every member of a source duplicate group has one `duplicates` problem (on its closest match, or on the stop if unmatched), carrying `representative_source_key` and `group_spread_m` in `evidence`; when the same match is also chosen for an OSM duplicate, one P2 `duplicates` problem carries both flags ([E4.1](4.1%20Stop%20problems.md#duplicate-problems)).
+Each match row repeats the problems of that pair (type, priority and duplicate flags) in its `problems` field; the same problems appear in the `problems` section with their keys and evidence. Which unmatched and duplicate entities receive problems is specified in [E4.1](4.1%20Stop%20problems.md).
 
-A problem's keys and `evidence` depend on the record it was found on. Every `evidence` holds the duplicate flags `has_source_duplicate` and `has_osm_duplicate`, and also:
+A problem's keys and `evidence` depend on the record it was found on. Every `evidence` holds the duplicate flags `has_source_duplicate` and `has_osm_duplicate`, plus `representative_source_key` and `group_spread_m` when `has_source_duplicate` is true, and also:
 
 | Found on | `source_keys` and `osm_ids` | `evidence` also holds |
 |---|---|---|
