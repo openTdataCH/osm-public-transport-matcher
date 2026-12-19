@@ -4,6 +4,11 @@ Here you can find notable changes to the standalone `osm-public-transport-matche
 
 ---
 
+## Version 0.3.1
+
+- **Two-sided stop SLOID handling** — Ignore platform-level SLOIDs on two-sided stop middle nodes (preventing unmatched-ID errors) and conflicting side SLOIDs, reporting them as P3 and P2 identifier problems. See [E2.1](2.1%20Reference%20matching.md) and [E4.1](4.1%20Stop%20problems.md).
+- **Faster OSM node lookups** — Replaced linear scans in `OsmState.get_by_node_id` with O(1) dict lookups.
+
 ## Version 0.3.0
 
 - **Permutation-invariant stop matching** — Matching no longer depends on input order across pre-grouping, reference, name and distance rules, with deterministic tie-breaking and uncontested-choice commits. See [E2](2.%20Matching%20process.md), [E2.1](2.1%20Reference%20matching.md), [E2.2](2.2%20Name%20matching.md) and [E2.4](2.4%20Distance%20matching.md).
