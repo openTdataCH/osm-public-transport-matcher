@@ -976,10 +976,10 @@ class OsmState:
 
     def get_by_node_id(self, node_id: str) -> OsmEntity | None:
         """Return a node by id as OsmEntity, including siblings if representative."""
-        for node_dict in self._all_nodes.values():
-            if str(node_dict['node_id']) == str(node_id):
-                return self._wrap_entity(node_dict)
-        return None
+        node_dict = self._all_nodes.get(str(node_id))
+        if node_dict is None:
+            return None
+        return self._wrap_entity(node_dict)
         
     def get_all_unmatched_grouped(self, key: str) -> dict[str, list[OsmEntity]]:
         """Used heavily by group_proximity to build lookup indexes (excludes siblings)."""
