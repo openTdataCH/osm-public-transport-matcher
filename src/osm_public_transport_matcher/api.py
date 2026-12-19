@@ -202,15 +202,60 @@ def _link_identifier_only(nodes, source_stops, profile):
     return links, unlinked
 
 
-def _identifier_problems(profile, source_stops, nodes):
-    """One problem per element whose identifier names a far stop, no stop, or is malformed."""
+def _merge_problem(problems, candidate):
+    """Store ``candidate`` in ``problems``, keeping the highest severity on ID collision."""
+    existing = problems.get(candidate.problem_id)
+    if existing is None:
+        problems[candidate.problem_id] = candidate
+        return
+    merged_evidence = {**existing.evidence, **candidate.evidence}
+    problems[candidate.problem_id] = DetectedProblem(
+        existing.problem_id,
+        existing.problem_type,
+        min(existing.priority, candidate.priority),
+        existing.source_keys,
+        existing.osm_ids,
+        merged_evidence,
+    )
+
+
+def _identifier_problems(profile, source_stops, nodes, *, two_sided_middles=(), two_sided_sides=(),
+                         matched_sources_by_osm=None):
+    """One problem per element whose identifier names a far stop, no stop, is malformed,
+    sits on a shared two-sided middle stop_position, or conflicts with a two-sided side's match."""
+    matched_sources_by_osm = matched_sources_by_osm or {}
     for rule in profile.identifier_rules:
         index = IdentifierIndex(rule, source_stops)
         for node in nodes:
             reading = index.read(node, profile.long_distance)
-            if reading is not None and reading.priority is not None:
-                yield _problem(ProblemResult('identifier', reading.priority), osm_ids=[node.node_id],
-                               evidence=reading.evidence(rule))
+            if reading is None:
+                continue
+            priority = reading.priority
+            evidence = reading.evidence(rule)
+            if node.node_id in two_sided_middles and reading.stops:
+                evidence['ignored_on_two_sided_middle'] = [
+                    {'value': value, 'source_key': stop.key, 'distance_m': round(distance, 1)}
+                    for stop, value, distance in reading.stops
+                ]
+                priority = 3 if priority is None else min(priority, 3)
+            if node.node_id in two_sided_sides and reading.stops:
+                matched_keys = matched_sources_by_osm.get(node.node_id, set())
+                conflicting = [
+                    {
+                        'value': value,
+                        'source_key': stop.key,
+                        'matched_source_keys': sorted(matched_keys),
+                        'distance_m': round(distance, 1),
+                    }
+                    for stop, value, distance in reading.stops
+                    if stop.key not in matched_keys
+                ]
+                if conflicting:
+                    evidence['conflicting_matched_stops'] = conflicting
+                    priority = 2 if priority is None else min(priority, 2)
+            if priority is not None:
+                yield _problem(ProblemResult('identifier', priority), osm_ids=[node.node_id],
+                               evidence=evidence)
 
 
 def _source_duplicate_evidence(ctx, source_key):
@@ -275,10 +320,24 @@ def _detect(output, profile, route_state, identifier_links=(), identifier_unlink
             p = _problem(result, osm_ids=[node.node_id], evidence={'lifecycle': node.lifecycle, 'conflicting_source_keys': conflicts})
             problems[p.problem_id] = p
     linked = list({record.osm_node.node_id: record.osm_node for record in identifier_links}.values())
+    two_sided_middles = {
+        m.node_id for unit in output.osm_stop_units if unit.stop_kind == 'two_sided_stop'
+        for m in unit.members if m.member_role == 'middle'
+    }
+    two_sided_sides = {
+        m.node_id for unit in output.osm_stop_units if unit.stop_kind == 'two_sided_stop'
+        for m in unit.members if m.member_role == 'side'
+    }
+    matched_sources_by_osm = defaultdict(set)
+    for record in output.matched:
+        matched_sources_by_osm[record.osm_node.node_id].add(record.source_node.key)
     reported = set()
     for p in _identifier_problems(profile, output.all_source_nodes,
-                                  [*output.all_osm_nodes, *linked, *identifier_unlinked]):
-        problems[p.problem_id] = p
+                                  [*output.all_osm_nodes, *linked, *identifier_unlinked],
+                                  two_sided_middles=two_sided_middles,
+                                  two_sided_sides=two_sided_sides,
+                                  matched_sources_by_osm=matched_sources_by_osm):
+        _merge_problem(problems, p)
         reported.update(p.osm_ids)
     kept = [node for node in identifier_unlinked if node.node_id in reported]
     for node in kept:

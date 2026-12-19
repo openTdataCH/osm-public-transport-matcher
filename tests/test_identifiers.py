@@ -339,3 +339,141 @@ def test_pair_partner_with_far_same_sloid_still_follows_in_range_platform():
         (stop.source_id, 'sp', 'osm_pair_propagation'),
     }
     assert identifier_problems(output) == {(('sp',), 1)}
+
+
+def test_two_sided_stop_copy_pasted_sloid_on_all_three_nodes_matches_distinct_platforms(tmp_path):
+    # Live 2026-12-18 trigger pattern (Altendorf, Seehof 8512626): all 3 nodes of a two-sided stop
+    # carry the same copy-pasted platform SLOID. Stage 1 skips the middle and the conflicting sides,
+    # Stage 2 assigns both sides to the two distinct ATLAS platforms, and problems flag the bad tags.
+    p2066 = atlas('ch:1:sloid:12626:0:2066', 47.190190, 8.842189, uic='8512626')
+    p2067 = atlas('ch:1:sloid:12626:0:2067', 47.190148, 8.842241, uic='8512626')
+    elements = [
+        osm('14500390010', 47.190175, 8.842188, public_transport='stop_position',
+            uic_ref='8512626', ref__sloid=p2066.source_id),
+        osm('14500390011', 47.190136, 8.842223, public_transport='platform', highway='bus_stop',
+            uic_ref='8512626', ref__sloid=p2066.source_id),
+        osm('14500390012', 47.190204, 8.842163, public_transport='platform', highway='bus_stop',
+            uic_ref='8512626', ref__sloid=p2066.source_id),
+    ]
+    output = match([p2066, p2067], elements, SWITZERLAND)
+    assert [u.stop_kind for u in output.osm_stop_units] == ['two_sided_stop']
+    assert links(output) == {
+        (p2066.source_id, '14500390012', 'uic_two_sided_stop'),
+        (p2067.source_id, '14500390011', 'uic_two_sided_stop'),
+    }
+    assert output.effectively_matched_osm_ids == ['14500390010']
+    assert [n.node_id for n in output.unmatched_osm] == ['14500390010']
+    assert output.unmatched_source == []
+    assert identifier_problems(output) == {
+        (('14500390010',), 3),
+        (('14500390011',), 2),
+    }
+    validate_bundle(write_bundle(output, tmp_path / 'run'))
+
+
+def test_two_sided_stop_middle_sloid_only_is_ignored_and_flagged_p3(tmp_path):
+    first = atlas('ch:1:sloid:12627:0:1', 47.190190, 8.842189, uic='8512627')
+    second = atlas('ch:1:sloid:12627:0:2', 47.190148, 8.842241, uic='8512627')
+    elements = [
+        osm('mid', 47.190175, 8.842188, public_transport='stop_position',
+            uic_ref='8512627', ref__sloid=first.source_id),
+        osm('s1', 47.190136, 8.842223, public_transport='platform', uic_ref='8512627'),
+        osm('s2', 47.190204, 8.842163, public_transport='platform', uic_ref='8512627'),
+    ]
+    output = match([first, second], elements, SWITZERLAND)
+    assert links(output) == {
+        (first.source_id, 's2', 'uic_two_sided_stop'),
+        (second.source_id, 's1', 'uic_two_sided_stop'),
+    }
+    assert output.effectively_matched_osm_ids == ['mid']
+    assert identifier_problems(output) == {(('mid',), 3)}
+    validate_bundle(write_bundle(output, tmp_path / 'run'))
+
+
+def test_two_sided_stop_distinct_side_sloids_and_middle_sloid_flags_middle_p3(tmp_path):
+    first = atlas('ch:1:sloid:12628:0:1', 47.190190, 8.842189, uic='8512628')
+    second = atlas('ch:1:sloid:12628:0:2', 47.190148, 8.842241, uic='8512628')
+    elements = [
+        osm('mid', 47.190175, 8.842188, public_transport='stop_position',
+            uic_ref='8512628', ref__sloid=f'{first.source_id};{second.source_id}'),
+        osm('s1', 47.190136, 8.842223, public_transport='platform', uic_ref='8512628', ref__sloid=second.source_id),
+        osm('s2', 47.190204, 8.842163, public_transport='platform', uic_ref='8512628', ref__sloid=first.source_id),
+    ]
+    output = match([first, second], elements, SWITZERLAND)
+    assert links(output) == {
+        (first.source_id, 's2', 'sloid_identifier'),
+        (second.source_id, 's1', 'sloid_identifier'),
+    }
+    assert output.effectively_matched_osm_ids == ['mid']
+    assert identifier_problems(output) == {(('mid',), 3)}
+    validate_bundle(write_bundle(output, tmp_path / 'run'))
+
+
+def test_two_sided_stop_station_prefix_on_middle_has_no_problem(tmp_path):
+    first = atlas('ch:1:sloid:12629:0:1', 47.190190, 8.842189, uic='8512629')
+    second = atlas('ch:1:sloid:12629:0:2', 47.190148, 8.842241, uic='8512629')
+    elements = [
+        osm('mid', 47.190175, 8.842188, public_transport='stop_position',
+            uic_ref='8512629', ref__sloid='ch:1:sloid:12629'),
+        osm('s1', 47.190136, 8.842223, public_transport='platform', uic_ref='8512629'),
+        osm('s2', 47.190204, 8.842163, public_transport='platform', uic_ref='8512629'),
+    ]
+    output = match([first, second], elements, SWITZERLAND)
+    assert output.effectively_matched_osm_ids == ['mid']
+    assert identifier_problems(output) == set()
+    validate_bundle(write_bundle(output, tmp_path / 'run'))
+
+
+def test_two_sided_stop_middle_with_far_and_in_range_sloid_keeps_p1_priority(tmp_path):
+    first = atlas('ch:1:sloid:12630:0:1', 47.190190, 8.842189, uic='8512630')
+    second = atlas('ch:1:sloid:12630:0:2', 47.190148, 8.842241, uic='8512630')
+    far = atlas('ch:1:sloid:12631:0:1', 47.200000, 8.842189, uic='8512631')
+    elements = [
+        osm('mid', 47.190175, 8.842188, public_transport='stop_position',
+            uic_ref='8512630', ref__sloid=f'{first.source_id};{far.source_id}'),
+        osm('s1', 47.190136, 8.842223, public_transport='platform', uic_ref='8512630'),
+        osm('s2', 47.190204, 8.842163, public_transport='platform', uic_ref='8512630'),
+    ]
+    output = match([first, second, far], elements, SWITZERLAND)
+    assert output.effectively_matched_osm_ids == ['mid']
+    assert identifier_problems(output) == {(('mid',), 1)}
+    validate_bundle(write_bundle(output, tmp_path / 'run'))
+
+
+def test_two_sided_stop_one_side_tagged_other_untagged_matches_both_sides(tmp_path):
+    first = atlas('ch:1:sloid:12632:0:1', 47.190190, 8.842189, uic='8512632')
+    second = atlas('ch:1:sloid:12632:0:2', 47.190148, 8.842241, uic='8512632')
+    for idx, (tagged_id, untagged_id) in enumerate((('10', '20'), ('20', '10'))):
+        elements = [
+            osm('15', 47.190175, 8.842188, public_transport='stop_position', uic_ref='8512632'),
+            osm(tagged_id, 47.190204, 8.842163, public_transport='platform', uic_ref='8512632',
+                ref__sloid=first.source_id),
+            osm(untagged_id, 47.190136, 8.842223, public_transport='platform', uic_ref='8512632'),
+        ]
+        output = match([first, second], elements, SWITZERLAND)
+        assert links(output) == {
+            (first.source_id, tagged_id, 'sloid_identifier'),
+            (second.source_id, untagged_id, 'uic_two_sided_stop'),
+        }
+        assert output.effectively_matched_osm_ids == ['15']
+        assert identifier_problems(output) == set()
+        validate_bundle(write_bundle(output, tmp_path / f'run-{idx}'))
+
+
+def test_two_sided_stop_both_sides_tagged_with_third_nearby_stop_flags_both_p2(tmp_path):
+    first = atlas('ch:1:sloid:12633:0:1', 47.190190, 8.842189, uic='8512633')
+    second = atlas('ch:1:sloid:12633:0:2', 47.190148, 8.842241, uic='8512633')
+    third = atlas('ch:1:sloid:12634:0:1', 47.190500, 8.842189, uic='8512634')
+    elements = [
+        osm('mid', 47.190175, 8.842188, public_transport='stop_position', uic_ref='8512633'),
+        osm('s1', 47.190136, 8.842223, public_transport='platform', uic_ref='8512633', ref__sloid=third.source_id),
+        osm('s2', 47.190204, 8.842163, public_transport='platform', uic_ref='8512633', ref__sloid=third.source_id),
+    ]
+    output = match([first, second, third], elements, SWITZERLAND)
+    assert links(output) == {
+        (first.source_id, 's2', 'uic_two_sided_stop'),
+        (second.source_id, 's1', 'uic_two_sided_stop'),
+    }
+    assert output.effectively_matched_osm_ids == ['mid']
+    assert identifier_problems(output) == {(('s1',), 2), (('s2',), 2)}
+    validate_bundle(write_bundle(output, tmp_path / 'run'))

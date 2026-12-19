@@ -43,6 +43,9 @@ class TwoSidedStopPredicate(BasePredicate):
                 continue
 
             middle_node_id, side_node_id_1, side_node_id_2 = stop
+            if ctx.osm.is_used(middle_node_id):
+                continue
+
             side_nodes = []
             for node_id in (side_node_id_1, side_node_id_2):
                 node_entity = ctx.osm.get_by_node_id(node_id)
@@ -55,7 +58,7 @@ class TwoSidedStopPredicate(BasePredicate):
                     continue
                 side_nodes.append(node)
 
-            if len(side_nodes) != 2:
+            if len(side_nodes) not in (1, 2):
                 continue
 
             uic = (side_nodes[0].station_ref or "").strip()
@@ -67,27 +70,36 @@ class TwoSidedStopPredicate(BasePredicate):
             # the stop with the smaller key takes the side with the smaller node id.
             candidates = sorted((entry for entry in source_by_uic.get(uic, []) if entry.key not in ctx.source.matched_ids),
                                 key=lambda entry: entry.key)
-            if len(candidates) != 2:
-                continue
-
-            source_a, source_b = candidates[0], candidates[1]
-            side_a, side_b = side_nodes[0], side_nodes[1]
-
-            d_aa = haversine_distance(source_a.lat, source_a.lon, side_a.lat, side_a.lon)
-            d_ab = haversine_distance(source_a.lat, source_a.lon, side_b.lat, side_b.lon)
-            d_ba = haversine_distance(source_b.lat, source_b.lon, side_a.lat, side_a.lon)
-            d_bb = haversine_distance(source_b.lat, source_b.lon, side_b.lat, side_b.lon)
-
-            if None in (d_aa, d_ab, d_ba, d_bb):
-                continue
-
-            # Evaluate both 2x2 assignments and pick the smaller total distance.
-            direct_total = d_aa + d_bb
-            cross_total = d_ab + d_ba
-            if direct_total <= cross_total:
-                chosen_pairs = ((source_a, side_a, d_aa), (source_b, side_b, d_bb))
+            if len(side_nodes) == 1:
+                if len(candidates) != 1:
+                    continue
+                source_entry, side_node = candidates[0], side_nodes[0]
+                dist = haversine_distance(source_entry.lat, source_entry.lon, side_node.lat, side_node.lon)
+                if dist is None:
+                    continue
+                chosen_pairs = ((source_entry, side_node, dist),)
             else:
-                chosen_pairs = ((source_a, side_b, d_ab), (source_b, side_a, d_ba))
+                if len(candidates) != 2:
+                    continue
+
+                source_a, source_b = candidates[0], candidates[1]
+                side_a, side_b = side_nodes[0], side_nodes[1]
+
+                d_aa = haversine_distance(source_a.lat, source_a.lon, side_a.lat, side_a.lon)
+                d_ab = haversine_distance(source_a.lat, source_a.lon, side_b.lat, side_b.lon)
+                d_ba = haversine_distance(source_b.lat, source_b.lon, side_a.lat, side_a.lon)
+                d_bb = haversine_distance(source_b.lat, source_b.lon, side_b.lat, side_b.lon)
+
+                if None in (d_aa, d_ab, d_ba, d_bb):
+                    continue
+
+                # Evaluate both 2x2 assignments and pick the smaller total distance.
+                direct_total = d_aa + d_bb
+                cross_total = d_ab + d_ba
+                if direct_total <= cross_total:
+                    chosen_pairs = ((source_a, side_a, d_aa), (source_b, side_b, d_bb))
+                else:
+                    chosen_pairs = ((source_a, side_b, d_ab), (source_b, side_a, d_ba))
 
             for source_entry, side_node, dist in chosen_pairs:
                 if source_entry.key in ctx.source.matched_ids:

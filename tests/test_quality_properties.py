@@ -147,6 +147,62 @@ def test_matching_classifies_every_entity_once_and_links_one_to_one(profile, sce
         assert stop in shared_stops or len(elements) == 1, f"Stop {stop} linked to OSM elements {sorted(elements)}"
 
 
+@st.composite
+def competing_stops_with_sloids(draw):
+    """Competing stops (including pair and two-sided layouts) with randomized ref:sloid tags."""
+    sources, nodes, duplicates = draw(competing_stops())
+    sloid_sources = []
+    sloid_values = []
+    for idx, stop in enumerate(sources):
+        sloid = f"ch:1:sloid:3000:0:{idx + 1}"
+        sloid_values.append(sloid)
+        sloid_sources.append(SourceStop(
+            stop.namespace,
+            sloid,
+            stop.lat,
+            stop.lon,
+            name=stop.name,
+            station_ref=stop.station_ref,
+            platform_code=stop.platform_code,
+            references=(Reference("sloid", sloid), *stop.references),
+        ))
+    key_map = {old.key: new.key for old, new in zip(sources, sloid_sources)}
+    remapped_duplicates = {
+        key_map[leader]: [key_map[member] for member in members]
+        for leader, members in duplicates.items()
+    }
+    sloid_choices = [None, None, None, "ch:1:sloid:3000", "ch:1:sloid:3000:0:999", "8503000", *sloid_values]
+    if len(sloid_values) >= 2:
+        sloid_choices.append(f"{sloid_values[0]};{sloid_values[1]}")
+    tagged_nodes = []
+    for node in nodes:
+        sloid_tag = draw(st.sampled_from(sloid_choices))
+        tags = dict(node.tags)
+        if sloid_tag is not None:
+            tags["ref:sloid"] = sloid_tag
+        tagged_nodes.append(OsmNode(
+            node.node_id,
+            node.lat,
+            node.lon,
+            name=node.name,
+            uic_ref=node.uic_ref,
+            local_ref=node.local_ref,
+            public_transport=node.public_transport,
+            tags=tags,
+        ))
+    return sloid_sources, tagged_nodes, remapped_duplicates
+
+
+@settings(max_examples=200, deadline=None, derandomize=True)
+@given(scenario=competing_stops_with_sloids())
+def test_competing_stops_with_identifiers_always_validate(scenario):
+    sources, nodes, duplicates = scenario
+    result = match(SourceState(sources, duplicate_key_map=duplicates), nodes, SWITZERLAND)
+    validate_output(result)
+    with TemporaryDirectory() as temporary:
+        validate_bundle(write_bundle(result, Path(temporary) / "result"))
+
+
 def _canonical_match_view(output):
     matched = frozenset((r.source_node.key, r.osm_node.key, r.match_type) for r in output.matched)
     units = frozenset(

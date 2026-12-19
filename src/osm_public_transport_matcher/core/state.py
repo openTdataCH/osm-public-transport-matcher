@@ -189,6 +189,8 @@ class OsmState:
         self._group_siblings: dict[str, tuple[str, list[OsmNode]]] = {}
         # representative node_id → middle node_id for two-sided stops
         self._two_sided_middle_by_rep: dict[str, str] = {}
+        # all middle node_ids of registered two-sided stops
+        self._two_sided_middle_ids: set[str] = set()
         # representative node_id → side node ids for two-sided stops (rep included)
         self._two_sided_sides_by_rep: dict[str, tuple[str, str]] = {}
         # node_id → canonical stop-group keys named by the node's explicit stop identifiers
@@ -708,6 +710,7 @@ class OsmState:
         self._group_representative[middle_id] = rep_id
         self._group_siblings[rep_id] = (TWO_SIDED_STOP, [side_partner_node, middle_node])
         self._two_sided_middle_by_rep[rep_id] = middle_id
+        self._two_sided_middle_ids.add(middle_id)
         self._two_sided_sides_by_rep[rep_id] = (rep_id, side_partner_id)
 
     def _is_spatially_local_two_sided_stop(self, side_nodes: list[dict], middle: dict) -> bool:
@@ -905,6 +908,18 @@ class OsmState:
             return None
         side_1, side_2 = self._two_sided_sides_by_rep[rep_id]
         return (self._two_sided_middle_by_rep[rep_id], side_1, side_2)
+
+    def is_two_sided_middle(self, node_id: str) -> bool:
+        """Return True when ``node_id`` is the shared middle stop_position of a two-sided stop."""
+        return str(node_id) in self._two_sided_middle_ids
+
+    def get_two_sided_stops(self) -> list[tuple[str, str, str]]:
+        """Return (middle_node_id, side_node_id_1, side_node_id_2) for every registered two-sided stop."""
+        return [
+            (self._two_sided_middle_by_rep[rep_id], *self._two_sided_sides_by_rep[rep_id])
+            for rep_id in self._two_sided_middle_by_rep
+            if rep_id in self._two_sided_sides_by_rep
+        ]
 
     def get_node_routes(self, node_id: str) -> list[dict]:
         """Returns route entries for a node: [{'gtfs_route_id', 'direction_id', 'route_name'}, ...]."""

@@ -25,10 +25,35 @@ class IdentifierPredicate(BasePredicate):
         for rule in ctx.profile.identifier_rules:
             index = IdentifierIndex(rule, stops)
             match_type = f'{rule.namespace}_identifier'
-            # Stations are anchors and never matched.
-            readings = [(node, reading) for node in ctx.osm.get_unmatched_nodes() if not node.is_station
-                        for reading in (index.read(node, ctx.profile.long_distance),) if reading and reading.stops]
+            # Stations are anchors and never matched; two-sided stop middles are
+            # shared stop_positions whose match status comes from their two sides.
+            readings = []
+            readings_by_node = {}
+            for node in ctx.osm.get_unmatched_nodes():
+                if node.is_station or ctx.osm.is_two_sided_middle(node.node_id):
+                    continue
+                reading = index.read(node, ctx.profile.long_distance)
+                if reading and reading.stops:
+                    readings.append((node, reading))
+                    readings_by_node[node.node_id] = reading
+
+            # Two sides of a two-sided stop belong to two distinct source stops;
+            # when both sides name the exact same single stop (copy-paste error),
+            # skip both so TwoSidedStopPredicate assigns them to both platforms.
+            conflicting_sides = set()
+            for _, side_1_id, side_2_id in ctx.osm.get_two_sided_stops():
+                reading_1 = readings_by_node.get(side_1_id)
+                reading_2 = readings_by_node.get(side_2_id)
+                if reading_1 is None or reading_2 is None:
+                    continue
+                keys_1 = {stop.key for stop, _, _ in reading_1.stops}
+                keys_2 = {stop.key for stop, _, _ in reading_2.stops}
+                if len(keys_1 | keys_2) == 1:
+                    conflicting_sides.update((side_1_id, side_2_id))
+
             for node, reading in readings:
+                if node.node_id in conflicting_sides:
+                    continue
                 for stop, value, distance in reading.stops:
                     ctx.commit(stop, node, match_type, distance, NOTES,
                                evidence={'identifier': {'namespace': rule.namespace, 'value': value}})
