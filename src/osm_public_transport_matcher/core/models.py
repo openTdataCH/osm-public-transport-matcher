@@ -39,6 +39,8 @@ class SourceStop:
     references: tuple[Reference, ...] = ()
     parent_id: str | None = None
     stop_kind: str = 'platform'
+    # Non-empty when the source stop is inactive or a contingency replacement quay: never matched, reported apart.
+    inactive_reason: str | None = None
     extensions: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self):
@@ -188,7 +190,8 @@ class MatchingOutput:
     unmatched_osm: list[OsmNode]
     duplicate_key_map: dict[str, list[str]]
     osm_stop_units: list[OsmStopUnitRecord] = field(default_factory=list)
-    # Elements with a lifecycle-prefixed stop tag: never matched, reported apart.
+    # Inactive source stops and retired OSM elements: never matched, reported apart.
+    inactive_source: list[SourceStop] = field(default_factory=list)
     disused_osm: list[OsmNode] = field(default_factory=list)
     all_source_nodes: list[SourceStop] = field(default_factory=list)
     all_osm_nodes: list[OsmNode] = field(default_factory=list)

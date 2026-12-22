@@ -419,3 +419,17 @@ def test_disused_elements_never_match_and_are_flagged_only_when_they_need_attent
     # The ATLAS stop lost its only candidate, so it is unmatched in its own right.
     assert [p.source_keys for p in output.problems if p.problem_type == 'unmatched'] == [('atlas:a',)]
     assert output.metadata['summary']['disused_osm'] == 4
+
+
+def test_inactive_source_stops_never_match_emit_no_problems_and_do_not_conflict_with_disused_osm():
+    inactive = replace(swiss_stop('ghost', 8., ''), inactive_reason='replacement_code')
+    osm_active = OsmNode('1', 47., 8., uic_ref='850001', public_transport='platform')
+    osm_disused = OsmNode('2', 47., 8., tags={'disused:highway': 'bus_stop', 'uic_ref': '850001'})
+    output = match([inactive], [osm_active, osm_disused], SWITZERLAND)
+    assert output.matched == []
+    assert output.unmatched_source == []
+    assert [(s.source_id, s.inactive_reason) for s in output.inactive_source] == [('ghost', 'replacement_code')]
+    assert [p.problem_type for p in output.problems if p.source_keys] == []
+    # Because the only ATLAS stop at this UIC is inactive, the disused OSM node has no P1 conflict.
+    assert [p for p in output.problems if p.problem_type == 'disused'] == []
+    assert output.metadata['summary']['inactive_source'] == 1

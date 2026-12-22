@@ -365,3 +365,62 @@ def test_atlas_duplicate_groups_require_matching_operator():
         'atlas:ch:1:sloid:1:0:1': ['atlas:ch:1:sloid:1:0:1', 'atlas:ch:1:sloid:1:0:2'],
         'atlas:ch:1:sloid:1:0:2': ['atlas:ch:1:sloid:1:0:1', 'atlas:ch:1:sloid:1:0:2'],
     }
+
+
+def test_atlas_inactive_classification_rules_and_zero_false_positive_guards():
+    from osm_public_transport_matcher.adapters.atlas import atlas_records, atlas_state
+
+    base = {'wgs84North': 47.0, 'wgs84East': 8.0, 'designationOfficial': 'Stop', 'designation': '', 'designationOperational': ''}
+    frame = pd.DataFrame([
+        # Part 1: replacement code (VBZ 80, empty designation, no GTFS) -> inactive
+        {**base, 'sloid': 's:vbz80', 'number': '8501', 'designationOperational': '80', 'servicePointBusinessOrganisationAbbreviationEn': 'VBZ'},
+        # Part 1 guard: non-empty customer-facing designation (Airport bay T) -> active
+        {**base, 'sloid': 's:vbg81_T', 'number': '8502', 'designation': 'T', 'designationOperational': '81', 'servicePointBusinessOrganisationAbbreviationEn': 'VBG'},
+        # Part 1 guard: resolved in GTFS -> active
+        {**base, 'sloid': 's:vbz80_gtfs', 'number': '8503', 'designationOperational': '80', 'servicePointBusinessOrganisationAbbreviationEn': 'VBZ'},
+        # Part 1 guard: BVB 90-99 inactive, BVB 80-89 active, TPG 90-99 active
+        {**base, 'sloid': 's:bvb91', 'number': '8504', 'designationOperational': '91', 'servicePointBusinessOrganisationAbbreviationEn': 'BVB'},
+        {**base, 'sloid': 's:bvb83', 'number': '8505', 'designationOperational': '83', 'servicePointBusinessOrganisationAbbreviationEn': 'BVB'},
+        {**base, 'sloid': 's:tpg90', 'number': '8506', 'designationOperational': '90', 'servicePointBusinessOrganisationAbbreviationEn': 'TPG'},
+        # Part 2a & 2b: EX_STOP_POINT and REVOKED (even with designation='1') -> inactive
+        {**base, 'sloid': 's:ex', 'number': '8507', 'designation': '1', 'operatingPointTechnicalTimetableType': 'EX_STOP_POINT'},
+        {**base, 'sloid': 's:rev', 'number': '8508', 'designation': 'A', 'servicePointStatus': 'REVOKED'},
+        # Part 2c: OUT_OF_ORDER with 0 GTFS -> inactive; with GTFS -> active
+        {**base, 'sloid': 's:ooo', 'number': '8509', 'designation': '1', 'stopPointType': 'OUT_OF_ORDER'},
+        {**base, 'sloid': 's:ooo_gtfs', 'number': '8510', 'stopPointType': 'OUT_OF_ORDER'},
+        # Part 2d: Ersatzverkehr org (non-ORDERLY, 0 GTFS, no regular UIC route) -> inactive
+        {**base, 'sloid': 's:ev_clean', 'number': '8511', 'isReplacementServiceOrg': 'true', 'stopPointType': 'ON_REQUEST'},
+        # Part 2d guards: ORDERLY or station has regular GTFS route -> active
+        {**base, 'sloid': 's:ev_orderly', 'number': '8512', 'isReplacementServiceOrg': 'true', 'stopPointType': 'ORDERLY'},
+        {**base, 'sloid': 's:ev_reg_uic', 'number': '8513', 'isReplacementServiceOrg': 'true', 'stopPointType': 'ON_REQUEST'},
+    ])
+    records = atlas_records(
+        frame,
+        resolved_sloids={'s:vbz80_gtfs', 's:ooo_gtfs'},
+        regular_route_uics={'8513'},
+    )
+    reasons = {r.source_id: r.inactive_reason for r in records}
+    assert reasons == {
+        's:vbz80': 'replacement_code',
+        's:vbg81_T': None,
+        's:vbz80_gtfs': None,
+        's:bvb91': 'replacement_code',
+        's:bvb83': None,
+        's:tpg90': None,
+        's:ex': 'ex_stop_point',
+        's:rev': 'revoked',
+        's:ooo': 'out_of_order',
+        's:ooo_gtfs': None,
+        's:ev_clean': 'replacement_org',
+        's:ev_orderly': None,
+        's:ev_reg_uic': None,
+    }
+    # Without GTFS data (resolved_sloids=None), only EX_STOP_POINT and REVOKED fire.
+    no_gtfs = {r.source_id: r.inactive_reason for r in atlas_records(frame)}
+    assert {k for k, v in no_gtfs.items() if v} == {'s:ex', 's:rev'}
+    # Inactive stops are never placed in source duplicate groups.
+    dup_frame = pd.DataFrame([
+        {**base, 'sloid': 's:a1', 'number': '8599', 'designation': '1', 'servicePointBusinessOrganisationAbbreviationEn': 'SBB', 'stopPointType': 'OUT_OF_ORDER'},
+        {**base, 'sloid': 's:a2', 'number': '8599', 'designation': '1', 'servicePointBusinessOrganisationAbbreviationEn': 'SBB', 'stopPointType': 'OUT_OF_ORDER'},
+    ])
+    assert atlas_state(atlas_records(dup_frame, resolved_sloids=set())).duplicate_key_map == {}

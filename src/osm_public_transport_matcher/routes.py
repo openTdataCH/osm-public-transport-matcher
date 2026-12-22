@@ -122,6 +122,8 @@ def _build_base_lookups(base_data: MatchingOutput | None, known_source_keys: set
 
     for source_node in getattr(base_data, 'unmatched_source', []):
         register_source_stop(source_node)
+    for source_node in getattr(base_data, 'inactive_source', []):
+        register_source_stop(source_node)
     for osm_node in getattr(base_data, 'unmatched_osm', []):
         register_osm_node(osm_node)
     for osm_node in getattr(base_data, 'all_osm_nodes', []):

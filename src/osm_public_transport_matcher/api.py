@@ -375,10 +375,25 @@ def match(source, osm, profile=None, route_evidence=None):
     profile = profile or MatchingProfile()
     route_evidence = route_evidence or {}
     if isinstance(source, SourceState):
-        source = SourceState(source.get_all_rows_as_dict().values(), source.duplicate_key_map,
-                             route_evidence.get('source', source._route_evidence_by_key))
+        source_records = list(source.get_all_rows_as_dict().values())
+        source_duplicates = source.duplicate_key_map
+        source_evidence = route_evidence.get('source', source._route_evidence_by_key)
     else:
-        source = SourceState(source, route_evidence_by_key=route_evidence.get('source'))
+        source_records = list(source)
+        source_duplicates = {}
+        source_evidence = route_evidence.get('source') or {}
+    # Inactive source stops never take part in matching and are reported apart.
+    inactive_source = [stop for stop in source_records if stop.inactive_reason]
+    active_source = [stop for stop in source_records if not stop.inactive_reason]
+    active_keys = {stop.key for stop in active_source}
+    active_duplicates = {}
+    for members in source_duplicates.values():
+        kept = [key for key in members if key in active_keys]
+        if len(kept) > 1:
+            for key in kept:
+                active_duplicates[key] = kept
+    active_evidence = {key: value for key, value in source_evidence.items() if key in active_keys}
+    source = SourceState(active_source, active_duplicates, active_evidence)
     if isinstance(osm, OsmState):
         nodes, node_routes, name_dirs, uic_dirs = (osm.get_all_nodes(), route_evidence.get('osm', osm._node_routes),
                                                    osm.name_dirs, osm.uic_dirs)
@@ -408,7 +423,7 @@ def match(source, osm, profile=None, route_evidence=None):
     output = MatchingOutput(
         matched=result.matched, unmatched_source=result.unmatched_source,
         unmatched_osm=result.unmatched_osm, duplicate_key_map=source.duplicate_key_map,
-        osm_stop_units=_stop_units(osm), disused_osm=disused_osm,
+        osm_stop_units=_stop_units(osm), inactive_source=inactive_source, disused_osm=disused_osm,
         all_source_nodes=list(source.get_all_rows_as_dict().values()),
         all_osm_nodes=osm.get_all_nodes(), source_route_evidence_by_key=source._route_evidence_by_key,
         osm_node_routes=osm._node_routes, osm_name_dirs=osm.name_dirs, profile_id=profile.profile_id,
@@ -427,7 +442,9 @@ def match(source, osm, profile=None, route_evidence=None):
         'capabilities': [cap for cap in profile.capabilities if cap != 'routes' or (has_source_routes and has_osm_routes)],
         'summary': {'source_stops': len(output.all_source_nodes), 'osm_elements': len(output.all_osm_nodes),
                     'matches': len(output.matched), 'unmatched_source': len(output.unmatched_source),
-                    'unmatched_osm': len(output.unmatched_osm), 'disused_osm': len(output.disused_osm),
+                    'unmatched_osm': len(output.unmatched_osm),
+                    'inactive_source': len(output.inactive_source),
+                    'disused_osm': len(output.disused_osm),
                     'problems': len(output.problems)},
     }
     return output

@@ -63,7 +63,7 @@ No Python pickle, ORM object, credential or path needed for reading crosses the 
 
 The example shows one entry of `files`; a real manifest has all nine. `bytes` and `sha256` describe the compressed file, `rows` the number of decoded objects. `metadata` carries the run's provenance: the [capabilities](#capabilities), the complete dataset profile, a summary of counts, and a fingerprint (name, SHA-256, size) of every input file the adapters actually read. Integrations add their own metadata, such as attribution and acquisition details.
 
-`metadata.warnings`, when present, is a list of sentences about input problems that weakened the run without stopping it, such as a missing ATLAS column ([E1.1](1.1%20Swiss%20ATLAS%20stops.md#filters)). A consumer shows them with the run. The Swiss `metadata.acquisition` records `last_overpass_query_at`, when Overpass was queried, and `osm_data_at`, the Overpass `osm_base` time of the data it returned ([E1.3](1.3%20OSM%20input%20and%20acquisition.md#the-download)).
+`metadata.warnings`, when present, is a list of sentences about input problems that weakened the run without stopping it, such as a missing ATLAS column ([E1.1](1.1%20Swiss%20ATLAS%20stops.md#filters)). A consumer shows them with the run. The Swiss `metadata.acquisition` records `last_overpass_query_at`, when Overpass was queried, and `osm_data_at`, the Overpass `osm_base` time of the data it returned ([E1.4](1.4%20OSM%20input%20and%20acquisition.md#the-download)).
 
 ## Keys and identities
 
@@ -81,7 +81,8 @@ Rows refer to entities by key, never by position.
 - Every entity appears either in `matches` or in `unmatched`, never in both and never in neither.
 - `isolated` is true when no element of the other side lies within the profile's isolation radius.
 - `effectively_matched` marks the middle of a PTv2 two-sided stop whose two sides are matched. It does not create a match for the middle.
-- `disused` marks a [disused OSM element](1.3%20OSM%20input%20and%20acquisition.md#disused-stops): one whose `osm_nodes` row has a `lifecycle`, the prefix of a retired stop tag such as `disused`. `lifecycle` is null for active elements. The disused rows are exactly the rows with a `lifecycle`, so such an element is never matched or effectively matched; the producer writes it with `isolated: false`. A missing `disused` counts as false.
+- `inactive` marks an [inactive source stop](1.3%20ATLAS%20inactive.md): one whose `source_stops` row has an `inactive_reason`. `inactive_reason` is null for active stops. The inactive rows are exactly the source rows with an `inactive_reason`, so such a stop is never matched and never receives an `unmatched` problem; the producer writes it with `isolated: false`. A missing `inactive` counts as false.
+- `disused` marks a [disused OSM element](1.4%20OSM%20input%20and%20acquisition.md#disused-stops): one whose `osm_nodes` row has a `lifecycle`, the prefix of a retired stop tag such as `disused`. `lifecycle` is null for active elements. The disused rows are exactly the rows with a `lifecycle`, so such an element is never matched or effectively matched; the producer writes it with `isolated: false`. A missing `disused` counts as false.
 
 ## Groups
 
@@ -104,7 +105,7 @@ A problem's keys and `evidence` depend on the record it was found on. Every `evi
 | A disused OSM element: `disused` | The element in `osm_ids`, no `source_keys` | `lifecycle`, the prefix; `conflicting_source_keys`, the sorted keys of the unmatched source stops that make it P1, empty for P2 |
 | An OSM element with an identifier tag: `identifier` | The element in `osm_ids`, no `source_keys`, whether the element is matched or not | The identifier rule's `namespace` and `osm_tags`; `far`, the values that name a source stop beyond `long_distance`, each with `value`, `source_key` and `distance_m`; `unknown` and `malformed`, the values that name no stop or do not have the rule's form; and optionally `ignored_on_two_sided_middle` (platform values ignored on a two-sided stop middle) or `conflicting_matched_stops` (in-range values on a two-sided stop side that disagree with its matched stop) |
 
-An element with `identifier_only: true` was kept only for its identifier tags ([E1.3](1.3%20OSM%20input%20and%20acquisition.md#stop-identifiers)). It appears when its identifier links it, or when it has an `identifier` problem, and then also an `unmatched` one. Its links get no other problems. A missing `identifier_only` counts as false.
+An element with `identifier_only: true` was kept only for its identifier tags ([E1.4](1.4%20OSM%20input%20and%20acquisition.md#stop-identifiers)). It appears when its identifier links it, or when it has an `identifier` problem, and then also an `unmatched` one. Its links get no other problems. A missing `identifier_only` counts as false.
 
 ## Routes
 

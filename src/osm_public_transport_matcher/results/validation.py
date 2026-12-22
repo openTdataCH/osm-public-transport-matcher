@@ -84,13 +84,15 @@ def _validate_routes(routes, source_keys):
 
 def validate_records(records):
     """Validate iterable wire sections; keep identity indexes rather than full snapshots."""
-    source, osm, osm_by_id, retired = {}, {}, {}, set()
+    source, osm, osm_by_id, retired, inactive_declared = {}, {}, {}, set(), set()
     for row in records['source_stops']:
         key, namespace, source_id = row.get('key'), row.get('namespace'), row.get('source_id')
         _require(isinstance(namespace, str) and namespace and ':' not in namespace, 'Invalid source namespace')
         _require(isinstance(source_id, str) and source_id and key == f'{namespace}:{source_id}', 'Inconsistent source key')
         _require(key not in source and _position(row), 'Duplicate source key or invalid coordinates')
         source[key] = namespace
+        if row.get('inactive_reason'):
+            inactive_declared.add(key)
     for row in records['osm_nodes']:
         key, kind, node_id = row.get('key'), row.get('element_type'), row.get('node_id')
         _require(kind in ('node', 'way', 'relation') and isinstance(node_id, str) and node_id, 'Invalid OSM identity')
@@ -118,14 +120,19 @@ def validate_records(records):
             _problem(problem)
             expected_match_problems.add((problem['problem_type'], problem['priority'], left, osm[right]))
     unmatched = {'source': set(), 'osm': set()}
-    effective, disused = set(), set()
+    effective, disused, inactive_source = set(), set(), set()
     for row in records['unmatched']:
         side, key = row.get('side'), row.get('key')
         _require(side in unmatched and key in (source if side == 'source' else osm), 'Unknown unmatched entity')
         _require(key not in unmatched[side], 'Duplicate unmatched entity')
         _require(type(row.get('isolated')) is bool, 'Unmatched entity needs an isolation status')
         unmatched[side].add(key)
-        if side == 'osm':
+        if side == 'source':
+            # Optional for bundles written before inactive source stops were reported.
+            _require(type(row.get('inactive', False)) is bool, 'Source unmatched entity needs a boolean inactive status')
+            if row.get('inactive', False):
+                inactive_source.add(key)
+        else:
             _require(type(row.get('effectively_matched')) is bool, 'OSM unmatched entity needs effective-match status')
             if row['effectively_matched']:
                 effective.add(osm[key])
@@ -137,6 +144,7 @@ def validate_records(records):
     _require(not matched_source & unmatched['source'] and not matched_osm & unmatched['osm'], 'Entity marked both matched and unmatched')
     _require(matched_source | unmatched['source'] == set(source), 'Source match coverage is incomplete')
     _require(matched_osm | unmatched['osm'] == set(osm), 'OSM match coverage is incomplete')
+    _require(inactive_source == inactive_declared, 'Inactive status disagrees with source stop metadata')
     _require(disused == retired, 'Disused status disagrees with lifecycle tags')
     grouped_source, source_group_followers, grouped_osm, valid_effective = set(), set(), set(), set()
     matched_osm_ids = {osm[key] for key in matched_osm}
@@ -183,7 +191,7 @@ def validate_records(records):
         if row['problem_type'] == 'disused':
             _require(not left and set(right) <= disused, 'Disused problem references an active element')
     _require(expected_match_problems <= actual_match_problems, 'Matched problem is absent from complete detection results')
-    _require(source_unmatched_problems == unmatched['source'] - source_group_followers, 'Source unmatched detection coverage is incomplete')
+    _require(source_unmatched_problems == unmatched['source'] - source_group_followers - inactive_source, 'Source unmatched detection coverage is incomplete')
     _require(osm_unmatched_problems == {osm[key] for key in unmatched['osm']} - effective - disused, 'OSM unmatched detection coverage is incomplete')
     for section in ('routes', 'extensions'):
         values = {}
@@ -220,6 +228,9 @@ def validate_output(result):
         _require(row.source_node == source[row.source_node.key] and row.osm_node == osm[row.osm_node.key], 'Matched entity disagrees with normalized record')
     _require({node.key for node in result.unmatched_source} <= source.keys(), 'Unmatched source missing from complete entity list')
     _require({node.key for node in result.unmatched_osm} <= osm.keys(), 'Unmatched OSM missing from complete entity list')
+    inactive = getattr(result, 'inactive_source', [])
+    _require(all(node.inactive_reason for node in inactive), 'Inactive source stop without a reason')
+    _require(not {node.key for node in inactive} & source.keys(), 'Inactive source stop also declared as an active one')
     disused = getattr(result, 'disused_osm', [])
     _require(all(node.lifecycle for node in disused), 'Disused OSM element without a lifecycle tag')
     _require(not {node.key for node in disused} & osm.keys(), 'Disused OSM element also declared as an active one')

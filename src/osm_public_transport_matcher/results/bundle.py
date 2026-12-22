@@ -49,6 +49,9 @@ def _sections(result):
         sources[match.source_node.key] = match.source_node
     for node in result.unmatched_source:
         sources[node.key] = node
+    inactive_source = list(getattr(result, "inactive_source", []))
+    for node in inactive_source:
+        sources[node.key] = node
     osm = {_osm_key(node): node for node in result.all_osm_nodes}
     for match in result.matched:
         osm[_osm_key(match.osm_node)] = match.osm_node
@@ -83,7 +86,10 @@ def _sections(result):
         isolated_osm = set(getattr(result, "isolated_osm_ids", []))
         effective = set(getattr(result, "effectively_matched_osm_ids", []))
         for node in result.unmatched_source:
-            yield {"side": "source", "key": node.key, "isolated": node.key in isolated_source}
+            yield {"side": "source", "key": node.key, "isolated": node.key in isolated_source, "inactive": False}
+        # Inactive source stops were never candidates; they are not "isolated".
+        for node in inactive_source:
+            yield {"side": "source", "key": node.key, "isolated": False, "inactive": True}
         for node in result.unmatched_osm:
             yield {
                 "side": "osm", "key": _osm_key(node),

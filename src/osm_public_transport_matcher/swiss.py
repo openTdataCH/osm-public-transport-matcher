@@ -16,7 +16,9 @@ from osm_public_transport_matcher.core.route_state import RouteState
 from osm_public_transport_matcher.profiles import SWITZERLAND
 from osm_public_transport_matcher.profiles.switzerland import normalize_route_id
 from osm_public_transport_matcher.routes import compare_routes
-from osm_public_transport_matcher.adapters.atlas import atlas_records, atlas_state
+from osm_public_transport_matcher.adapters.atlas import (
+    apply_inactive_atlas, atlas_records, atlas_state, regular_route_station_refs,
+)
 from osm_public_transport_matcher.adapters.metadata import fingerprint
 from osm_public_transport_matcher.adapters.osm import read_osm
 from osm_public_transport_matcher.adapters.osm_routes import process_osm_routes_data
@@ -139,6 +141,18 @@ def run_matching(
         for key in ('osm_route_masters', 'osm_route_relations'):
             if key in route_data and 'gtfs_route_id' in route_data[key]:
                 route_data[key]['route_id_normalized'] = route_data[key]['gtfs_route_id'].map(normalize_route_id)
+        if identity_rows:
+            resolved_sloids = {
+                str(row['resolved_sloid']).strip()
+                for row in identity_rows
+                if row.get('resolved_sloid') and str(row['resolved_sloid']).strip()
+            }
+            records = apply_inactive_atlas(
+                records,
+                traffic_points,
+                resolved_sloids=resolved_sloids,
+                regular_route_uics=regular_route_station_refs(route_data),
+            )
         source = atlas_state(records, route_data)
         with stage('osm.stops_and_evidence'):
             osm = read_osm(osm_path, route_id_normalizer=normalize_route_id)

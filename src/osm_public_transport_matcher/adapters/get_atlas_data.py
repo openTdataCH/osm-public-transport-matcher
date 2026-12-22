@@ -18,6 +18,14 @@ ATLAS_ACTUAL_DATE_RESOURCE_PERMALINK = (
     "https://data.opentransportdata.swiss/dataset/traffic-point-v2/"
     "resource_permalink/actual-date-world-traffic-point.csv"
 )
+ATLAS_SERVICE_POINT_PERMALINK = (
+    "https://data.opentransportdata.swiss/dataset/service-point-v2/"
+    "resource_permalink/actual-date-swiss-service-point.csv"
+)
+ATLAS_BUSINESS_ORG_PERMALINK = (
+    "https://data.opentransportdata.swiss/dataset/business-organisation-v2/"
+    "resource_permalink/actual-date-business-organisation.csv"
+)
 ATLAS_REQUIRED_COLUMNS = ('sloid', 'uicCountryCode', 'wgs84North', 'wgs84East', 'validTo')
 # Read as empty values when absent, which weakens matching without failing it.
 ATLAS_EXPECTED_COLUMNS = (
@@ -33,7 +41,7 @@ def _ensure_parent_dir(path: str) -> None:
         os.makedirs(parent, exist_ok=True)
 
 
-def _load_atlas_dataframe(response: requests.Response) -> pd.DataFrame:
+def _load_atlas_dataframe(response: requests.Response, *, dtype=None) -> pd.DataFrame:
     payload = io.BytesIO(response.content)
     if zipfile.is_zipfile(payload):
         payload.seek(0)
@@ -49,11 +57,11 @@ def _load_atlas_dataframe(response: requests.Response) -> pd.DataFrame:
             print("ATLAS: extracting:", csv_filename)
 
             with z.open(csv_filename) as extracted_file:
-                return pd.read_csv(extracted_file, sep=";")
+                return pd.read_csv(extracted_file, sep=";", dtype=dtype)
 
     payload.seek(0)
     print("ATLAS: download successful, reading CSV file...")
-    return pd.read_csv(payload, sep=";", encoding="utf-8-sig")
+    return pd.read_csv(payload, sep=";", encoding="utf-8-sig", dtype=dtype)
 
 
 def _safe_direction_id(val):
@@ -516,7 +524,67 @@ def get_current_gtfs_permalink(year: Optional[int] = None, locale: str = "en") -
     return f"https://data.opentransportdata.swiss/{locale}/dataset/timetable-{target_year}-gtfs2020/permalink"
 
 
-def get_atlas_stops(output_path, download_url, *, boundary_geojson):
+def _enrich_atlas_metadata(
+    df: pd.DataFrame,
+    *,
+    service_point_url: str | None = None,
+    business_org_url: str | None = None,
+) -> pd.DataFrame:
+    """Attach station-level status and replacement-service org flags from companion ATLAS CSVs."""
+    def _clean_series(series: pd.Series) -> pd.Series:
+        return series.fillna('').astype(str).str.strip().str.removesuffix('.0')
+
+    if service_point_url:
+        sp_response = requests.get(service_point_url, timeout=120)
+        sp_response.raise_for_status()
+        sp_df = _load_atlas_dataframe(sp_response, dtype=str)
+        parent_sloid = _clean_series(df['parentSloidServicePoint']) if 'parentSloidServicePoint' in df.columns else pd.Series('', index=df.index)
+        station_number = _clean_series(df['number']) if 'number' in df.columns else pd.Series('', index=df.index)
+        for src_col, dst_col in (
+            ('status', 'servicePointStatus'),
+            ('stopPointType', 'stopPointType'),
+            ('operatingPointTechnicalTimetableType', 'operatingPointTechnicalTimetableType'),
+        ):
+            if src_col not in sp_df.columns:
+                df[dst_col] = ''
+                continue
+            by_sloid = dict(zip(_clean_series(sp_df['sloid']), sp_df[src_col].fillna('').astype(str).str.strip())) if 'sloid' in sp_df.columns else {}
+            by_number = dict(zip(_clean_series(sp_df['number']), sp_df[src_col].fillna('').astype(str).str.strip())) if 'number' in sp_df.columns else {}
+            values = parent_sloid.map(by_sloid).fillna('')
+            missing_mask = values == ''
+            if missing_mask.any():
+                values = values.where(~missing_mask, station_number.map(by_number).fillna(''))
+            df[dst_col] = values
+
+    if business_org_url:
+        bo_response = requests.get(business_org_url, timeout=120)
+        bo_response.raise_for_status()
+        bo_df = _load_atlas_dataframe(bo_response, dtype=str)
+        replacement_sboids: set[str] = set()
+        if 'sboid' in bo_df.columns:
+            type_cols = [col for col in ('businessTypesDe', 'businessTypesEn', 'businessTypesFr') if col in bo_df.columns]
+            if type_cols:
+                combined = bo_df[type_cols].fillna('').agg(' '.join, axis=1)
+                is_ev = (
+                    combined.str.contains('Ersatzverkehr', na=False)
+                    | combined.str.contains('Replacement_Service', na=False)
+                    | combined.str.contains('Service de remplacement', na=False)
+                )
+                replacement_sboids = set(_clean_series(bo_df.loc[is_ev, 'sboid']))
+        sboids = _clean_series(df['servicePointBusinessOrganisation']) if 'servicePointBusinessOrganisation' in df.columns else pd.Series('', index=df.index)
+        df['isReplacementServiceOrg'] = sboids.isin(replacement_sboids).map({True: 'true', False: 'false'})
+
+    return df
+
+
+def get_atlas_stops(
+    output_path,
+    download_url,
+    *,
+    boundary_geojson,
+    service_point_url: str | None = None,
+    business_org_url: str | None = None,
+):
     """Download and process ATLAS stops data.
 
     Returns:
@@ -582,6 +650,11 @@ def get_atlas_stops(output_path, download_url, *, boundary_geojson):
         print(f"ATLAS warning: {warning}")
 
     after_type = len(df)
+    df = _enrich_atlas_metadata(
+        df,
+        service_point_url=service_point_url,
+        business_org_url=business_org_url,
+    )
 
     # ── Save processed data ─────────────────────────────────────────
     _ensure_parent_dir(output_path)

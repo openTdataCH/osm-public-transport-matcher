@@ -223,3 +223,28 @@ def test_disused_elements_roundtrip_as_flagged_unmatched_singles(tmp_path):
     next(row for row in wrong_target['problems'] if row['problem_type'] == 'disused')['osm_ids'] = ['101']
     with pytest.raises(InvalidResult, match='Disused problem references an active element'):
         validate_records(wrong_target)
+
+
+def test_inactive_source_stops_roundtrip_and_validate(tmp_path):
+    from osm_public_transport_matcher.results.validation import validate_records
+
+    active = SourceStop('atlas', 'active', 47.0, 8.0, name='Active')
+    inactive = SourceStop('atlas', 'ghost', 47.1, 8.1, name='Ghost', inactive_reason='replacement_code')
+    result = match([active, inactive], [])
+    path = write_bundle(result, tmp_path / 'run-inactive')
+    validate_bundle(path)
+    _, rows = read_sections(path)
+    assert {row['key']: row['inactive_reason'] for row in rows['source_stops']} == {
+        'atlas:active': None, 'atlas:ghost': 'replacement_code',
+    }
+    assert {row['key']: row['inactive'] for row in rows['unmatched']} == {
+        'atlas:active': False, 'atlas:ghost': True,
+    }
+    assert [(row['problem_type'], tuple(row['source_keys'])) for row in rows['problems']] == [
+        ('unmatched', ('atlas:active',)),
+    ]
+
+    flag_lost = deepcopy(rows)
+    next(row for row in flag_lost['unmatched'] if row['key'] == 'atlas:ghost')['inactive'] = False
+    with pytest.raises(InvalidResult, match='Inactive status disagrees'):
+        validate_records(flag_lost)

@@ -272,6 +272,47 @@ def test_get_atlas_stops_names_missing_required_columns_and_warns_about_expected
     ]
 
 
+def test_get_atlas_stops_enriches_service_point_and_replacement_org_metadata(tmp_path):
+    tp_csv = (
+        "sloid;number;uicCountryCode;validTo;trafficPointElementType;wgs84North;wgs84East;"
+        "parentSloidServicePoint;servicePointBusinessOrganisation;designationOfficial;designation;"
+        "servicePointBusinessOrganisationAbbreviationEn;servicePointBusinessOrganisationDescriptionEn\n"
+        "ch:1:sloid:1:0:1;8500001;85;9999-12-31;BOARDING_PLATFORM;47.0;8.0;ch:1:sloid:1;ch:1:sboid:10;Alpha;;SBB;SBB\n"
+        "ch:1:sloid:2:0:1;8500002;85;9999-12-31;BOARDING_PLATFORM;47.1;8.1;;ch:1:sboid:20;Beta;;SBB-EV;SBB EV\n"
+    ).encode("utf-8")
+    sp_csv = (
+        "sloid;number;status;stopPointType;operatingPointTechnicalTimetableType\n"
+        "ch:1:sloid:1;8500001;VALIDATED;OUT_OF_ORDER;\n"
+        "ch:1:sloid:2;8500002;REVOKED;ON_REQUEST;EX_STOP_POINT\n"
+    ).encode("utf-8")
+    bo_csv = (
+        "sboid;businessTypesDe;businessTypesFr\n"
+        "ch:1:sboid:10;Transportunternehmen;Entreprise de transport\n"
+        "ch:1:sboid:20;Ersatzverkehr;Service de remplacement\n"
+    ).encode("utf-8")
+
+    payloads = {"https://tp": tp_csv, "https://sp": sp_csv, "https://bo": bo_csv}
+
+    def fake_get(url, timeout=120):
+        resp = MagicMock()
+        resp.content = payloads[url]
+        resp.raise_for_status.return_value = None
+        return resp
+
+    output_path = tmp_path / "stops_ATLAS.csv"
+    with patch("osm_public_transport_matcher.adapters.get_atlas_data.requests.get", side_effect=fake_get):
+        get_atlas_stops(
+            str(output_path), "https://tp", boundary_geojson=_swiss_box(tmp_path),
+            service_point_url="https://sp", business_org_url="https://bo",
+        )
+
+    written = pd.read_csv(output_path, sep=";", dtype=str).fillna("")
+    assert written["servicePointStatus"].tolist() == ["VALIDATED", "REVOKED"]
+    assert written["stopPointType"].tolist() == ["OUT_OF_ORDER", "ON_REQUEST"]
+    assert written["operatingPointTechnicalTimetableType"].tolist() == ["", "EX_STOP_POINT"]
+    assert written["isReplacementServiceOrg"].tolist() == ["false", "true"]
+
+
 def test_swiss_itineraries_collapse_same_uic_sequence_and_keep_sloid_variants(tmp_path):
     stop_times_path = tmp_path / "trip_stop_times.csv"
     pd.DataFrame([

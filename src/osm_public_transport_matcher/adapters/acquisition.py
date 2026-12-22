@@ -12,7 +12,13 @@ import pandas as pd
 from osm_public_transport_matcher.timing import stage
 from osm_public_transport_matcher.progress import emit_stage_outcome, progress_stage
 
-from .get_atlas_data import ATLAS_ACTUAL_DATE_RESOURCE_PERMALINK, get_atlas_stops, get_current_gtfs_permalink
+from .get_atlas_data import (
+    ATLAS_ACTUAL_DATE_RESOURCE_PERMALINK,
+    ATLAS_BUSINESS_ORG_PERMALINK,
+    ATLAS_SERVICE_POINT_PERMALINK,
+    get_atlas_stops,
+    get_current_gtfs_permalink,
+)
 from .get_atlas_gtfs import download_and_extract_gtfs
 from osm_public_transport_matcher.acquisition.overpass import osm_base_time, query_overpass
 from .geo_utils import SWISS_BOUNDARY_URL, download_boundary
@@ -147,14 +153,20 @@ def refresh_swiss(
 
     with TemporaryDirectory(prefix='.acquisition-', dir=data_dir) as staging_name:
         staging = Path(staging_name)
-        atlas_inputs = {'boundary': boundary_fingerprint, 'version': 1}
+        atlas_inputs = {'boundary': boundary_fingerprint, 'version': 2}
         atlas_reused = decide('atlas', atlas_inputs, snapshots['atlas'])
         if atlas_reused:
             emit_stage_outcome('atlas.prepare', 'reused')
         else:
             with progress_stage('atlas.prepare', timing_name='acquisition.atlas'):
                 atlas_path = staging / 'stops_ATLAS.csv'
-                metadata['atlas_filtering'] = get_atlas_stops(atlas_path, atlas_url, boundary_geojson=boundary)
+                metadata['atlas_filtering'] = get_atlas_stops(
+                    atlas_path,
+                    atlas_url,
+                    boundary_geojson=boundary,
+                    service_point_url=ATLAS_SERVICE_POINT_PERMALINK,
+                    business_org_url=ATLAS_BUSINESS_ORG_PERMALINK,
+                )
                 os.replace(atlas_path, raw / 'stops_ATLAS.csv')
                 snapshots['atlas']['downloaded_at'] = datetime.now(timezone.utc).isoformat()
                 checkpoint('atlas', atlas_inputs, [raw / 'stops_ATLAS.csv'], snapshots['atlas'])
