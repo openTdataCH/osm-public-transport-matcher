@@ -385,9 +385,15 @@ def test_atlas_inactive_classification_rules_and_zero_false_positive_guards():
         # Part 2a & 2b: EX_STOP_POINT and REVOKED (even with designation='1') -> inactive
         {**base, 'sloid': 's:ex', 'number': '8507', 'designation': '1', 'operatingPointTechnicalTimetableType': 'EX_STOP_POINT'},
         {**base, 'sloid': 's:rev', 'number': '8508', 'designation': 'A', 'servicePointStatus': 'REVOKED'},
-        # Part 2c: OUT_OF_ORDER with 0 GTFS -> inactive; with GTFS -> active
+        # Part 2c: OUT_OF_ORDER with 0 GTFS at station -> inactive; with any GTFS stop at station -> active
         {**base, 'sloid': 's:ooo', 'number': '8509', 'designation': '1', 'stopPointType': 'OUT_OF_ORDER'},
         {**base, 'sloid': 's:ooo_gtfs', 'number': '8510', 'stopPointType': 'OUT_OF_ORDER'},
+        # Sibling platform at the same GTFS-active station stays active despite stale station OUT_OF_ORDER
+        {**base, 'sloid': 's:ooo_gtfs_sibling', 'number': '8510', 'stopPointType': 'OUT_OF_ORDER'},
+        # Platform-level replacement_code still fires on a station whose stale OUT_OF_ORDER was overruled
+        {**base, 'sloid': 's:ooo_gtfs_vbz80', 'number': '8510', 'designationOperational': '80', 'servicePointBusinessOrganisationAbbreviationEn': 'VBZ', 'stopPointType': 'OUT_OF_ORDER'},
+        # Station-level GTFS presence (via gtfs_station_uics) also overrules stale OUT_OF_ORDER
+        {**base, 'sloid': 's:ooo_station_uic', 'number': '8514', 'stopPointType': 'OUT_OF_ORDER'},
         # Part 2d: Ersatzverkehr org (non-ORDERLY, 0 GTFS, no regular UIC route) -> inactive
         {**base, 'sloid': 's:ev_clean', 'number': '8511', 'isReplacementServiceOrg': 'true', 'stopPointType': 'ON_REQUEST'},
         # Part 2d guards: ORDERLY or station has regular GTFS route -> active
@@ -397,6 +403,7 @@ def test_atlas_inactive_classification_rules_and_zero_false_positive_guards():
     records = atlas_records(
         frame,
         resolved_sloids={'s:vbz80_gtfs', 's:ooo_gtfs'},
+        gtfs_station_uics={'8514'},
         regular_route_uics={'8513'},
     )
     reasons = {r.source_id: r.inactive_reason for r in records}
@@ -411,6 +418,9 @@ def test_atlas_inactive_classification_rules_and_zero_false_positive_guards():
         's:rev': 'revoked',
         's:ooo': 'out_of_order',
         's:ooo_gtfs': None,
+        's:ooo_gtfs_sibling': None,
+        's:ooo_gtfs_vbz80': 'replacement_code',
+        's:ooo_station_uic': None,
         's:ev_clean': 'replacement_org',
         's:ev_orderly': None,
         's:ev_reg_uic': None,
@@ -418,6 +428,16 @@ def test_atlas_inactive_classification_rules_and_zero_false_positive_guards():
     # Without GTFS data (resolved_sloids=None), only EX_STOP_POINT and REVOKED fire.
     no_gtfs = {r.source_id: r.inactive_reason for r in atlas_records(frame)}
     assert {k for k, v in no_gtfs.items() if v} == {'s:ex', 's:rev'}
+    # apply_inactive_atlas() applies the same station-level OUT_OF_ORDER guard on existing records.
+    from osm_public_transport_matcher.adapters.atlas import apply_inactive_atlas
+    applied = apply_inactive_atlas(
+        atlas_records(frame),
+        frame,
+        resolved_sloids={'s:vbz80_gtfs', 's:ooo_gtfs'},
+        gtfs_station_uics={'8514'},
+        regular_route_uics={'8513'},
+    )
+    assert {r.source_id: r.inactive_reason for r in applied} == reasons
     # Inactive stops are never placed in source duplicate groups.
     dup_frame = pd.DataFrame([
         {**base, 'sloid': 's:a1', 'number': '8599', 'designation': '1', 'servicePointBusinessOrganisationAbbreviationEn': 'SBB', 'stopPointType': 'OUT_OF_ORDER'},

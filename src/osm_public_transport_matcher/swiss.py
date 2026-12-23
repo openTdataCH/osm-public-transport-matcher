@@ -147,10 +147,16 @@ def run_matching(
                 for row in identity_rows
                 if row.get('resolved_sloid') and str(row['resolved_sloid']).strip()
             }
+            gtfs_station_uics = {
+                str(row['uic_number']).strip()
+                for row in stop_rows
+                if row.get('uic_number') and str(row['uic_number']).strip()
+            }
             records = apply_inactive_atlas(
                 records,
                 traffic_points,
                 resolved_sloids=resolved_sloids,
+                gtfs_station_uics=gtfs_station_uics,
                 regular_route_uics=regular_route_station_refs(route_data),
             )
         source = atlas_state(records, route_data)

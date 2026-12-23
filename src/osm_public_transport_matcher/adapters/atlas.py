@@ -28,10 +28,28 @@ def _text(value) -> str:
     return '' if pd.isna(value) else str(value).strip()
 
 
+def _resolved_station_refs(
+    rows: list[dict],
+    resolved_sloids: set[str] | None,
+    gtfs_station_uics: set[str] | None = None,
+) -> set[str]:
+    """Station UICs present in GTFS, via any resolved platform SLOID or station stop."""
+    if resolved_sloids is None:
+        return set()
+    uics = set(gtfs_station_uics or ())
+    for row in rows:
+        if _text(row.get('sloid')) in resolved_sloids:
+            uic = _text(row.get('number'))
+            if uic:
+                uics.add(uic)
+    return uics
+
+
 def _inactive_reason_for_row(
     row: dict,
     *,
     resolved_sloids: set[str] | None = None,
+    resolved_station_uics: set[str] | None = None,
     regular_route_uics: set[str] | None = None,
 ) -> str | None:
     """Return an inactive reason code for a Swiss ATLAS row, or None if active."""
@@ -43,10 +61,12 @@ def _inactive_reason_for_row(
         return None
     if _text(row.get('sloid')) in resolved_sloids:
         return None
-    stop_point_type = _text(row.get('stopPointType'))
-    if stop_point_type == 'OUT_OF_ORDER':
-        return 'out_of_order'
     uic = _text(row.get('number'))
+    stop_point_type = _text(row.get('stopPointType'))
+    if stop_point_type == 'OUT_OF_ORDER' and not (
+        uic and resolved_station_uics and uic in resolved_station_uics
+    ):
+        return 'out_of_order'
     if (
         _text(row.get('isReplacementServiceOrg')).lower() == 'true'
         and stop_point_type != 'ORDERLY'
@@ -98,15 +118,21 @@ def apply_inactive_atlas(
     frame: pd.DataFrame,
     *,
     resolved_sloids: set[str] | None = None,
+    gtfs_station_uics: set[str] | None = None,
     regular_route_uics: set[str] | None = None,
 ) -> list[SourceStop]:
     """Attach ``inactive_reason`` to Swiss ATLAS records using metadata and GTFS activity."""
+    rows = frame.to_dict('records')
+    resolved_station_uics = _resolved_station_refs(rows, resolved_sloids, gtfs_station_uics)
     reasons_by_sloid = {}
-    for row in frame.to_dict('records'):
+    for row in rows:
         sloid = _text(row.get('sloid'))
         if sloid:
             reason = _inactive_reason_for_row(
-                row, resolved_sloids=resolved_sloids, regular_route_uics=regular_route_uics,
+                row,
+                resolved_sloids=resolved_sloids,
+                resolved_station_uics=resolved_station_uics,
+                regular_route_uics=regular_route_uics,
             )
             if reason:
                 reasons_by_sloid[sloid] = reason
@@ -124,6 +150,7 @@ def atlas_records(
     *,
     namespace: str = 'atlas',
     resolved_sloids: set[str] | None = None,
+    gtfs_station_uics: set[str] | None = None,
     regular_route_uics: set[str] | None = None,
 ) -> list[SourceStop]:
     """Convert Swiss columns to generic source records, preserving native identity."""
@@ -131,8 +158,10 @@ def atlas_records(
     missing = required - set(frame.columns)
     if missing:
         raise ValueError(f'ATLAS input lacks required columns: {sorted(missing)}')
+    rows = frame.to_dict('records')
+    resolved_station_uics = _resolved_station_refs(rows, resolved_sloids, gtfs_station_uics)
     records = []
-    for row in frame.to_dict('records'):
+    for row in rows:
         source_id = _text(row.get('sloid'))
         if not source_id:
             raise ValueError('ATLAS input has an empty SLOID')
@@ -147,7 +176,10 @@ def atlas_records(
             operator_name=_text(row.get('servicePointBusinessOrganisationDescriptionEn')),
             references=tuple([Reference('sloid', source_id, 'stop')] + ([Reference('uic', uic, 'station')] if uic else [])),
             inactive_reason=_inactive_reason_for_row(
-                row, resolved_sloids=resolved_sloids, regular_route_uics=regular_route_uics,
+                row,
+                resolved_sloids=resolved_sloids,
+                resolved_station_uics=resolved_station_uics,
+                regular_route_uics=regular_route_uics,
             ),
             extensions={'switzerland': {'sloid': source_id}},
         ))
